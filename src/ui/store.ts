@@ -26,8 +26,9 @@ import { demoDrives, demoLayout, demoPlan, startDemoScan } from "../core/demo";
 import { listDrives, pickDrive, type Drive, type Partition } from "../core/drives";
 import { size, tilde } from "../core/format";
 import { layoutFor, type Layout } from "../core/layout";
-import { byOs, FILE_MANAGER, IS_MAC, OS_NAME } from "../core/platform";
+import { byOs, FILE_MANAGER, IS_MAC, OS_NAME, TRASH } from "../core/platform";
 import { diskSpace, emptySnapshot, measure, startScan, unmeasuredBytes, type Item, type ScanHandle, type ScanSnapshot } from "../core/scan";
+import { isRecycled } from "../core/windows";
 
 export interface Action {
   id: Clearable;
@@ -540,7 +541,7 @@ export class Store {
     const { layout, selected } = this.state;
     if (!layout) return "Still working out this drive.";
     if (layout.lookOnly) return layout.lookOnly.charAt(0).toUpperCase() + layout.lookOnly.slice(1) + ".";
-    if (selected === "system") return byOs({ mac: "macOS manages System data.", linux: `${OS_NAME} manages System data · the label says how to shrink it.` });
+    if (selected === "system") return byOs({ mac: "macOS manages System data.", linux: `${OS_NAME} manages System data · the label says how to shrink it.`, windows: `${OS_NAME} manages System data · the label says how to shrink it.` });
     if (this.options.demo) return null;
     if (this.state.usage[item.path]?.kind === "running") return `Quit ${basename(item.path, ".app")} first.`;
     return cannotRemove(item.path, layout);
@@ -624,7 +625,7 @@ export class Store {
     });
     if (result === undefined) return;
     if (result === null) {
-      this.set({ note: "Nothing to undo: nothing moved to the Trash is on record." });
+      this.set({ note: `Nothing to undo: nothing moved to the ${TRASH} is on record.` });
       return;
     }
     const { receipt, restored, missing, failed } = result;
@@ -633,7 +634,7 @@ export class Store {
       const bytes = restored.reduce((sum, m) => sum + m.size, 0);
       parts.push(`Put back ${receipt.title} (${size(bytes)}).`);
     }
-    if (missing.length > 0) parts.push(`${missing.length} ${missing.length === 1 ? "piece is" : "pieces are"} no longer in the Trash.`);
+    if (missing.length > 0) parts.push(`${missing.length} ${missing.length === 1 ? "piece is" : "pieces are"} no longer in the ${TRASH}.`);
     if (failed.length > 0) parts.push(`${failed.length} could not come back: ${failed[0].reason}.`);
     if (restored.length > 0) this.rescan();
     this.set({ note: parts.join(" ") || "Nothing came back." });
@@ -706,15 +707,15 @@ export class Store {
       const bytes = g.item.size;
       // Anything measured above or inside it is out of date now.
       forgetSizes(path);
-      for (const key of Object.keys(culprits)) if (key === path || path.startsWith(key + "/")) delete culprits[key];
+      for (const key of Object.keys(culprits)) if (key === path || path.startsWith(key + sep)) delete culprits[key];
 
       // Take it out of every list that holds it, and shrink the folders above it.
       const drop = (list: Item[]) => list.filter((i) => i.path !== path);
-      const shrink = (list: Item[]) => list.map((i) => (path.startsWith(i.path + "/") ? { ...i, size: Math.max(0, i.size - bytes) } : i));
+      const shrink = (list: Item[]) => list.map((i) => (path.startsWith(i.path + sep) ? { ...i, size: Math.max(0, i.size - bytes) } : i));
       const before = sizes[g.category];
       items[g.category] = shrink(drop(items[g.category]));
       sizes[g.category] = Math.max(0, before - bytes);
-      stack = stack.map((level) => (path.startsWith(level.path + "/") ? { ...level, size: Math.max(0, level.size - bytes) } : level));
+      stack = stack.map((level) => (path.startsWith(level.path + sep) ? { ...level, size: Math.max(0, level.size - bytes) } : level));
       if (stack.length > 0) children = shrink(drop(children));
 
       const taken = before - sizes[g.category];
@@ -726,7 +727,8 @@ export class Store {
         sizes.trash += bytes;
         measured += bytes - taken;
         const shown = g.trashed ?? trashPathFor(path, layout);
-        items.trash = [{ path: shown, size: bytes, dir: g.item.dir }, ...items.trash].sort((a, b) => b.size - a.size);
+        const origin = isRecycled(shown) ? path : undefined;
+        items.trash = [{ path: shown, size: bytes, dir: g.item.dir, origin }, ...items.trash].sort((a, b) => b.size - a.size);
       }
     }
     this.state = { ...this.state, culprits };
@@ -742,8 +744,8 @@ export class Store {
     }
 
     const list = stack.length === 0 ? items[category] : children;
-    const verb = forGood ? "Deleted" : "Moved to Trash:";
-    const prefix = this.pretend ? "Dry run, nothing changed. Would have " + (forGood ? "deleted" : "moved to Trash") : verb;
+    const verb = forGood ? "Deleted" : `Moved to ${TRASH}:`;
+    const prefix = this.pretend ? "Dry run, nothing changed. Would have " + (forGood ? "deleted" : `moved to ${TRASH}`) : verb;
     const after = forGood || this.pretend ? "" : " Press u to put it back.";
     const held = skipped > 0 ? ` ${skipped} ${skipped === 1 ? "leftover was" : "leftovers were"} in use and left alone.` : "";
     this.set({

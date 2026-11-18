@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Windows support (Windows 10 and 11) for the text modes, installed with `npm install -g`: `fix-storage` prints the summary, and `--plain`, `--json`, `--drives` and `--demo` work. Categories follow Windows: `Program Files`, Store apps and `AppData` under Apps; WSL and Docker disks under Developer; the folders Windows says Documents, Downloads and Pictures are (OneDrive included); `Temp`, npm, pip, NuGet, browser and graphics caches. The Recycle Bin lists items by the names they had. Sizes match File Explorer's, and each local drive gets its own scan, measured from Windows' directory listings (a full scan of `C:` in well under a minute). The removal rules are in place for the interactive view: items go to the Recycle Bin, USB drives are look only as they have no Recycle Bin, and Windows' own folders, installed programs, stored passwords and keys and `NTUSER.DAT` are never removed.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added

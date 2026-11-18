@@ -1,5 +1,5 @@
 import { perfExtra } from "./ui/perf";
-import { createRoot } from "@zenbu-labs/pixel";
+import { createRoot } from "./ui/runtime";
 import { driveArg } from "./plain";
 import { App } from "./ui/app";
 import { Store, VIEWS, type View } from "./ui/store";

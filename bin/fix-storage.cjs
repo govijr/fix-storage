@@ -10,14 +10,20 @@ const args = process.argv.slice(2);
 const appDir = path.resolve(__dirname, "..");
 
 const linux = process.platform === "linux";
+const windows = process.platform === "win32";
+// Systems with more than one drive to choose from.
+const drives = linux || windows;
 
-const HELP = `fix-storage: see what is filling your ${linux ? "disks" : "Mac's disk"} and clear what is safe to clear.
+const HELP = `fix-storage: see what is filling your ${drives ? "disks" : "Mac's disk"} and clear what is safe to clear.
 
 Usage: fix-storage [options]
 
-  (no options)   Open the interactive view. Needs a terminal with kitty
+  (no options)   ${windows
+    ? `Print a text summary. The interactive view is not on
+                 Windows yet.`
+    : `Open the interactive view. Needs a terminal with kitty
                  graphics (Ghostty, kitty, iTerm2, WezTerm); other terminals
-                 get a simpler character view.
+                 get a simpler character view.`}
   --dry-run      Interactive view, but clearing only pretends: nothing is deleted.
   --demo         Interactive view on a made-up disk. Reads and deletes nothing.
   --plain        Print a text summary and exit. Deletes nothing.
@@ -27,7 +33,7 @@ Usage: fix-storage [options]
   --view <v>     Start in a view: lists (the default), galaxy or map. Press t
                  to switch views while it runs.
   --theme <t>    light or dark. By default it follows the terminal's colors.
-${linux ? `  --drives       List mounted drives, and partitions that are not mounted, and exit.
+${drives ? `  --drives       List mounted drives, and partitions that are not mounted, and exit.
   --drive <d>    Start on drive <d>: its number from --drives, its name, mount
                  point, label or device, or any path on it.
 ` : ""}  -h, --help     Show this help.
@@ -182,6 +188,9 @@ function linuxPreflight(pixelDir) {
 
 if (args.includes("--plain") || args.includes("--json") || args.includes("--drives") || args.includes("--undo") || !process.stdout.isTTY) {
   runPlain();
+} else if (windows) {
+  // pixel, which draws the interactive view, has no Windows build: Windows gets the summary.
+  runPlain("the interactive view is not on Windows yet, so here is the summary.");
 } else {
   const pixel = require.resolve("@zenbu-labs/pixel/package.json", { paths: [appDir] });
   const pixelDir = path.dirname(pixel);
