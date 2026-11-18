@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { promises as fsp } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { IS_MAC } from "./platform";
+import { byOs, IS_LINUX, IS_MAC } from "./platform";
 import { forgetTrashInfo } from "./trash";
 
 /**
@@ -42,14 +42,16 @@ export interface Paths {
 
 /** Where the receipts and the log live: macOS's Application Support and Logs, or $XDG_STATE_HOME. */
 export function journalPaths(home: string = homedir(), env: NodeJS.ProcessEnv = process.env): Paths {
-  if (IS_MAC) {
-    return {
+  return byOs({
+    mac: () => ({
       receipts: join(home, "Library", "Application Support", "fix-storage", "receipts.jsonl"),
       log: join(home, "Library", "Logs", "fix-storage", "activity.log"),
-    };
-  }
-  const state = env.XDG_STATE_HOME && env.XDG_STATE_HOME.startsWith("/") ? env.XDG_STATE_HOME : join(home, ".local", "state");
-  return { receipts: join(state, "fix-storage", "receipts.jsonl"), log: join(state, "fix-storage", "activity.log") };
+    }),
+    linux: () => {
+      const state = env.XDG_STATE_HOME && env.XDG_STATE_HOME.startsWith("/") ? env.XDG_STATE_HOME : join(home, ".local", "state");
+      return { receipts: join(state, "fix-storage", "receipts.jsonl"), log: join(state, "fix-storage", "activity.log") };
+    },
+  })();
 }
 
 /** Receipts older than this are dropped: whatever they point at has long left the Trash. */
@@ -201,7 +203,7 @@ export async function restore(item: Moved): Promise<string> {
     if (code === "ENOENT") return "gone";
     return (error as Error).message;
   }
-  if (!IS_MAC) await forgetTrashInfo(item.to);
+  if (IS_LINUX) await forgetTrashInfo(item.to);
   return "ok";
 }
 
