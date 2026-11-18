@@ -225,7 +225,7 @@ function Meter({ root, store, fs, galaxy }: { root: Root; store: Store; fs: numb
     const timer = setInterval(() => {
       if (idle > 0 && --idle > 0) return;
       tick(Date.now());
-    }, galaxy ? GALAXY_FRAME_MS : 33);
+    }, Math.max(galaxy ? GALAXY_FRAME_MS : 33, root.info.frameMs ?? 0));
     // Show a hover change on the next turn of the loop instead of the next tick.
     let hover = store.get().hover;
     let pending: NodeJS.Timeout | undefined;
@@ -248,7 +248,7 @@ function Meter({ root, store, fs, galaxy }: { root: Root; store: Store; fs: numb
       clearTimeout(pending);
       unsubscribe();
     };
-  }, [canvas, store, galaxy, rect?.width, rect?.height, cell]);
+  }, [canvas, store, galaxy, rect?.width, rect?.height, cell, root]);
 
   useEffect(() => () => surface.close(), [surface]);
 
