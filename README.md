@@ -38,11 +38,17 @@ curl -fsSL https://raw.githubusercontent.com/govijr/fix-storage/main/install.sh 
 
 The installer puts the app in `~/.fix-storage` and links the `fix-storage` command into `~/.local/bin`. It needs no `sudo`.
 
+Or with [Homebrew](https://brew.sh), on macOS or Linux:
+
+```bash
+brew install govijr/tap/fix-storage
+```
+
 **Requirements**
 
 - macOS (Apple silicon or Intel), or Linux (x86_64 or arm64)
 - Node.js 20.11 or newer (`brew install node`, or your distribution's `nodejs` and `npm` packages)
-- On Linux: `unzip`, used once to unpack the graphics runtime. The runtime is Electron-based, so it needs the libraries any desktop already has; on a bare server use `--plain`.
+- On Linux: `unzip`, used once to unpack the graphics runtime. The runtime is Electron-based, so it needs the libraries any desktop already has; on a bare server use `--plain`. On Ubuntu 23.10 and later, the first run asks once to add an AppArmor profile so the runtime's sandbox can start (this one step needs `sudo`; say no and you get the text summary instead).
 - For the graphical view: a terminal with the kitty graphics protocol, such as [Ghostty](https://ghostty.org), [kitty](https://sw.kovidgoyal.net/kitty/), [WezTerm](https://wezfurlong.org/wezterm/) or iTerm2. Other terminals get a character-only view.
 
 <details>

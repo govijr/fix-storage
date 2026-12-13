@@ -55,6 +55,66 @@ jobs:
       - run: bun install --no-save
       - run: bun test
 
+  end-to-end:
+    name: Install and run for real (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: PIXEL_SKIP_DOWNLOAD=1 npm ci
+      - name: Pack the release tarball
+        run: |
+          npm pack
+          mv fix-storage-*.tgz "$RUNNER_TEMP/fix-storage.tgz"
+      - name: Install with install.sh, graphics runtime included
+        run: |
+          FIX_STORAGE_TARBALL="$RUNNER_TEMP/fix-storage.tgz" sh install.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: The graphics runtime loads (shared libraries present)
+        run: |
+          dist="$HOME/.fix-storage/node_modules/@zenbu-labs/pixel/electron/dist"
+          if [ "$RUNNER_OS" = Linux ]; then bin="$dist/pixel"; else bin="$dist/Electron.app/Contents/MacOS/pixel"; fi
+          ELECTRON_RUN_AS_NODE=1 "$bin" -e 'console.log("electron", process.versions.electron)'
+      - name: Real scan, text and JSON
+        run: |
+          fix-storage --help
+          fix-storage --plain
+          fix-storage --json | node -e 'const s = JSON.parse(require("fs").readFileSync(0, "utf8")); if (!(s.total > 0)) process.exit(1)'
+      - name: Drives (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          fix-storage --drives
+          fix-storage --drives --json | node -e 'JSON.parse(require("fs").readFileSync(0, "utf8"))'
+      - name: AppArmor prompt, declined, falls back to the text summary (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" != 1 ]; then
+            echo "AppArmor does not restrict user namespaces here; nothing to check."; exit 0
+          fi
+          out="$(echo n | script -qec 'fix-storage --demo' /dev/null)"
+          printf '%s\n' "$out"
+          printf '%s' "$out" | grep -q "one-time setup"
+          printf '%s' "$out" | grep -q "Safe to clear"
+      - name: Graphics view starts and keeps running (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          # Accepting the prompt installs the AppArmor profile (runners have passwordless sudo).
+          # The view then runs until killed: exit 124 from timeout means it was up.
+          set +e
+          (sleep 2; echo y) | timeout 30 script -qec 'fix-storage --demo' /dev/null > "$RUNNER_TEMP/view.log" 2>&1
+          status=$?
+          set -e
+          tail -c 2000 "$RUNNER_TEMP/view.log" | cat -v
+          cat ~/.local/state/pixel/logs/*.stderr.log 2>/dev/null | tail -40 || true
+          [ "$status" = 124 ] || { echo "::error::graphics view exited with $status"; exit 1; }
+
   installer:
     name: Lint install.sh
     runs-on: ubuntu-latest
