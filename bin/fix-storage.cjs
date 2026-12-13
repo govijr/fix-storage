@@ -71,15 +71,24 @@ function readSetting(file) {
   }
 }
 
-/** Asks a yes/no question on the terminal; anything but y or yes is no. */
+/**
+ * Asks a yes/no question on the terminal; anything but y or yes is no.
+ * Reads fd 0 directly and never touches process.stdin, which would switch the
+ * terminal to non-blocking mode and make the read fail before anyone types.
+ */
 function confirm(question) {
   process.stderr.write(question);
   const answer = Buffer.alloc(64);
+  const pause = new Int32Array(new SharedArrayBuffer(4));
   let read = 0;
-  try {
-    read = fs.readSync(0, answer, 0, answer.length, null);
-  } catch {
-    return false;
+  for (;;) {
+    try {
+      read = fs.readSync(0, answer, 0, answer.length, null);
+      break;
+    } catch (error) {
+      if (!error || error.code !== "EAGAIN") return false;
+      Atomics.wait(pause, 0, 0, 50);
+    }
   }
   return /^\s*y(es)?\s*$/i.test(answer.toString("utf8", 0, read));
 }
@@ -141,7 +150,7 @@ function linuxPreflight(pixelDir) {
         `fix-storage's own copy of chromium only, at ${profile}.\n` +
         "It needs sudo once; later runs need nothing.\n\n",
     );
-    if (process.stdin.isTTY && confirm("Set it up now? [y/N] ")) {
+    if (require("node:tty").isatty(0) && confirm("Set it up now? [y/N] ")) {
       process.stderr.write("\n");
       const setup = spawnSync("bash", [script, resolved], { stdio: "inherit" });
       if (setup.status === 0) return true;
