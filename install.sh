@@ -208,6 +208,9 @@ install() {
       say "Then run ${BOLD}fix-storage${RESET}."
       ;;
   esac
+  if [ "$OS" = "linux" ] && [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true)" = 1 ]; then
+    say "${DIM}On first run it asks once to add an AppArmor profile for its graphics view (needs sudo).${RESET}"
+  fi
   say "${DIM}Tip: fix-storage --dry-run lets you try everything without deleting anything.${RESET}"
 }
 

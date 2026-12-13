@@ -1,6 +1,6 @@
 {
   "name": "fix-storage",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "See what is filling your disk on macOS or Linux, find the culprit, and clear what is safe to clear, from the terminal.",
   "keywords": [
     "macos",
