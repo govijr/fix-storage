@@ -1,7 +1,7 @@
-import { Box, Text, useRect } from "@zenbu-labs/pixel";
+import { Box, Text, useRect, useTerminalColors } from "@zenbu-labs/pixel";
 import type { Color, NodeHandle, Root, Style } from "@zenbu-labs/pixel";
 import { basename, dirname } from "node:path";
-import { useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { CATEGORIES, CATEGORY, TIER_LABEL, type Category, type CategoryId, type Rgb, type Tier } from "../core/categories";
 import { deletesForGood, type Culprit } from "../core/browse";
 import { classify, shortAge, type Verdict } from "../core/classify";
@@ -9,28 +9,62 @@ import type { Clearable } from "../core/clean";
 import { capacity, gb, size, tilde } from "../core/format";
 import { IS_MAC, REVEAL_LABEL } from "../core/platform";
 import type { Item } from "../core/scan";
+import { perfCount, perfTime, timed } from "./perf";
 import { BAR_ROWS, BarCanvas, HEADROOM_ROWS, diskSegments, type BarModel } from "./bar";
 import { MAX_ROWS, type AppState, type Store } from "./store";
+import { setTheme, theme, themeFrom, type Theme } from "./theme";
+import { GalaxyCanvas } from "./galaxy";
+import { VizCanvas, type VizHit, type VizItem, type VizModel, type VizView } from "./viz";
 
 // Everything is one monospace face at one size, like the rest of the terminal.
 // Hierarchy comes from color and weight only. No borders, no panels.
 
-const BG: Rgb = [0, 0, 0];
-const FG: Color = "#e6e6e6";
-const MUTED: Color = "#8c8c8c";
-const FAINT: Color = "#4f4f4f";
-const RED: Color = "#f87171";
-const GREEN: Color = "#4ade80";
-const AMBER: Color = "#fbbf24";
+// Set from the terminal's theme on every render of App, before anything below it renders.
+let BG: Rgb = [0, 0, 0];
+let FG: Color = "#e6e6e6";
+let MUTED: Color = "#8c8c8c";
+let FAINT: Color = "#4f4f4f";
+let SOFT: Color = "#b5b5b5";
+let PANEL: Color = "#1c1c1c";
+let TRACK: Color = "#141414";
+let THUMB: Color = "#2a2a2a";
+let INK: Color = "#ffffff";
+let RED: Color = "#f87171";
+let GREEN: Color = "#4ade80";
+let AMBER: Color = "#fbbf24";
 
-const TIER_COLOR: Record<Tier, Color> = { safe: GREEN, review: AMBER, keep: MUTED };
+let TIER_COLOR: Record<Tier, Color> = { safe: GREEN, review: AMBER, keep: MUTED };
 
-const VERDICT: Record<Verdict, { color: Rgb; text: Color; tag: string }> = {
+let VERDICT: Record<Verdict, { color: Rgb; text: Color; tag: string }> = {
   junk: { color: [74, 222, 128], text: GREEN, tag: "junk" },
   unused: { color: [251, 191, 36], text: AMBER, tag: "unused" },
   yours: { color: [120, 120, 120], text: MUTED, tag: "" },
   system: { color: [100, 116, 139], text: "#7c8aa0", tag: "system" },
 };
+
+function applyTheme(t: Theme) {
+  setTheme(t);
+  const c = (rgb: Rgb): Color => rgba(rgb, 1);
+  BG = t.bg;
+  FG = c(t.fg);
+  MUTED = c(t.muted);
+  FAINT = c(t.faint);
+  SOFT = c(t.soft);
+  PANEL = c(t.panel);
+  TRACK = c(t.track);
+  THUMB = c(t.thumb);
+  INK = c(t.ink);
+  RED = c(t.red);
+  GREEN = c(t.green);
+  AMBER = c(t.amber);
+  TIER_COLOR = { safe: GREEN, review: AMBER, keep: MUTED };
+  VERDICT = {
+    junk: { color: t.green, text: GREEN, tag: "junk" },
+    unused: { color: t.amber, text: AMBER, tag: "unused" },
+    yours: { color: t.muted, text: MUTED, tag: "" },
+    system: { color: t.slate, text: c(t.slate), tag: "system" },
+  };
+}
 
 /** Width of n monospace characters. Text drops trailing spaces, so columns get real widths instead of padEnd. */
 const ch = (fs: number, n: number) => fs * 0.6 * n;
@@ -127,9 +161,9 @@ function Dots({ fraction, color, count, fs, seed, rows = 1, dim = false }: { fra
             const on = i < lit;
             const k = hash(i + seed * 31, r + seed);
             const fill: Color = !on
-              ? "#1c1c1c"
+              ? PANEL
               : k > 0.9 && !dim
-                ? "#ffffff"
+                ? INK
                 : rgba(color, (dim ? 0.35 : 0.55 + k * 0.45));
             return <Box key={i} style={{ width: dot, height: dot, cornerRadius: dot / 2, background: fill }} />;
           })}
@@ -152,11 +186,16 @@ function barModel(state: AppState): BarModel {
   };
 }
 
-function Meter({ root, store, fs }: { root: Root; store: Store; fs: number }) {
+/** Frame gap for ambient motion while a visualization is on screen: full-size frames cost the terminal a lot. */
+const GALAXY_FRAME_MS = 100;
+/** Shortest gap between frames while the pointer moves between strands or blocks. */
+const HOVER_FRAME_MS = 33;
+
+function Meter({ root, store, fs, galaxy }: { root: Root; store: Store; fs: number; galaxy: boolean }) {
   const ref = useRef<NodeHandle>(null);
   const rect = useRect(ref);
   const surface = useMemo(() => root.createSurface(), [root]);
-  const canvas = useMemo(() => new BarCanvas(surface, BG), [surface]);
+  const canvas = useMemo(() => new BarCanvas({ present: (f) => timed("present.meter", () => surface.present(f)) }), [surface]);
   const cell = Math.max(4, Math.round(fs * 0.62));
   const height = (BAR_ROWS + HEADROOM_ROWS) * cell;
 
@@ -167,29 +206,62 @@ function Meter({ root, store, fs }: { root: Root; store: Store; fs: number }) {
   useEffect(() => {
     let last = Date.now();
     let idle = 0;
-    const timer = setInterval(() => {
-      const now = Date.now();
-      if (idle > 0 && --idle > 0) return;
-      canvas.setModel(barModel(store.get()));
-      const moving = canvas.step((now - last) / 1000);
+    let previous: AppState | undefined;
+    let previousTheme: Theme | undefined;
+    let moving = true;
+    const tick = (now: number) => {
+      const state = store.get();
+      // Pixel can resend the entire scene for a meter-only update.
+      if (galaxy && !moving && state === previous && previousTheme === theme()) return;
+      previous = state;
+      previousTheme = theme();
+      canvas.setModel(barModel(state));
+      moving = timed("meter.step", () => canvas.step((now - last) / 1000));
       last = now;
-      idle = moving ? 0 : 6;
-    }, 16);
+      idle = galaxy || moving ? 0 : 3;
+    };
+    const timer = setInterval(() => {
+      if (idle > 0 && --idle > 0) return;
+      tick(Date.now());
+    }, galaxy ? GALAXY_FRAME_MS : 33);
+    // Show a hover change on the next turn of the loop instead of the next tick.
+    let hover = store.get().hover;
+    let pending: NodeJS.Timeout | undefined;
+    const unsubscribe = store.subscribe(() => {
+      const next = store.get().hover;
+      if (next === hover) return;
+      hover = next;
+      if (pending) return;
+      pending = setTimeout(() => {
+        pending = undefined;
+        idle = 0;
+        // A step this long finishes the dim/brighten fade in one frame.
+        const now = Date.now();
+        last = Math.min(last, now - 100);
+        tick(now);
+      }, 0);
+    });
     return () => {
       clearInterval(timer);
-      surface.close();
+      clearTimeout(pending);
+      unsubscribe();
     };
-  }, [canvas, store, surface]);
+  }, [canvas, store, galaxy, rect?.width, rect?.height, cell]);
+
+  useEffect(() => () => surface.close(), [surface]);
 
   return (
     <Box
       ref={ref}
       surface={surface}
       style={{ width: "100%", height, flexShrink: 0 }}
-      onMouseMove={({ x, y }) => store.setHover(canvas.hit(x, y) as CategoryId | null)}
+      onMouseMove={({ x, y }) => {
+        perfCount("mouse.meter");
+        store.setHover(canvas.hit(x - (rect?.x ?? 0), y - (rect?.y ?? 0)) as CategoryId | null);
+      }}
       onMouseLeave={() => store.setHover(null)}
       onClick={({ x, y }) => {
-        const id = canvas.hit(x, y) as CategoryId | null;
+        const id = canvas.hit(x - (rect?.x ?? 0), y - (rect?.y ?? 0)) as CategoryId | null;
         if (id) store.select(id, "list");
       }}
     />
@@ -205,7 +277,177 @@ function CellMeter({ state, fs }: { state: AppState; fs: number }) {
       {segments.map(({ id, color, fraction }) => (
         <Box key={id} style={{ flexGrow: fraction, flexBasis: 0, background: state.selected === id ? color : rgba(color, 0.6) }} />
       ))}
-      <Box style={{ flexGrow: Math.max(0, 1 - filled), flexBasis: 0, background: "#141414" }} />
+      <Box style={{ flexGrow: Math.max(0, 1 - filled), flexBasis: 0, background: TRACK }} />
+    </Box>
+  );
+}
+
+
+// ---- the tree and the treemap ---------------------------------------------------------
+
+/** Folders each category shows as their own strands or blocks; the rest are one. */
+const VIZ_ITEMS: Record<VizView, number> = { galaxy: 14, map: 40 };
+
+function restVerdict(id: CategoryId): Verdict {
+  return id === "caches" || id === "trash" ? "junk" : id === "system" ? "system" : "yours";
+}
+
+function vizModel(state: AppState, store: Store, view: VizView, focus: CategoryId | null, hovered: string | null): VizModel {
+  const { scan } = state;
+  const categories = CATEGORIES.filter((c) => scan.sizes[c.id] > 0).map((c) => {
+    const all = scan.items[c.id];
+    const listed = all.reduce((sum, item) => sum + item.size, 0);
+    // While a category is being cleared its size drops before its list does: shrink the items with it.
+    const factor = listed > scan.sizes[c.id] && listed > 0 ? scan.sizes[c.id] / listed : 1;
+    const items: VizItem[] = all.slice(0, VIZ_ITEMS[view]).map((item) => ({
+      key: item.path,
+      size: item.size * factor,
+      verdict: classify(item, c.id, state.usage[item.path]).verdict,
+    }));
+    const rest = scan.sizes[c.id] - items.reduce((sum, item) => sum + item.size, 0);
+    if (rest > 0) items.push({ key: `${c.id}:rest`, size: rest, verdict: restVerdict(c.id) });
+    return { id: c.id, color: c.color, size: scan.sizes[c.id], items };
+  });
+  const row = state.pane === "list" ? store.entries(state)[state.row] : undefined;
+  return {
+    view,
+    used: scan.used,
+    total: scan.total,
+    categories,
+    focus,
+    highlight: hovered ?? row?.path ?? null,
+    scanning: scan.phase === "scanning",
+    epoch: String(state.drive),
+  };
+}
+
+/** What a key in the visualization is called, how big it is and what it is. */
+function describe(state: AppState, hit: VizHit): string {
+  const category = CATEGORY[hit.category];
+  if (hit.key.endsWith(":rest")) return `${category.name} · everything else · ${size(state.scan.sizes[hit.category])} in all`;
+  const item = state.scan.items[hit.category].find((i) => i.path === hit.key);
+  if (!item) return category.name;
+  const { verdict, reason } = classify(item, hit.category, state.usage[item.path]);
+  const tag = VERDICT[verdict].tag;
+  return [tilde(item.path), size(item.size), tag, reason].filter(Boolean).join(" · ");
+}
+
+let hoverAt = 0;
+
+function Viz({ root, store, state, fs, view }: Ctx & { root: Root; view: VizView }) {
+  const ref = useRef<NodeHandle>(null);
+  const rect = useRect(ref);
+  const surface = useMemo(() => root.createSurface(), [root]);
+  const canvas = useMemo(() => {
+    const presenter = { present: (f: Parameters<typeof surface.present>[0]) => timed("present.viz", () => surface.present(f)) };
+    return view === "galaxy" ? new GalaxyCanvas(presenter) : new VizCanvas(presenter);
+  }, [surface, view]);
+  const [hovered, setHovered] = useState<VizHit | null>(null);
+  const cell = Math.max(8, Math.round(fs * 0.95));
+  // Bring a category forward once the user moves to one, or points at one.
+  const first = useRef(state.selected);
+  const moved = state.selected !== first.current || state.pane === "list" || state.action !== null;
+  const focus = hovered?.category ?? state.hover ?? (moved ? state.selected : null);
+  const live = useRef({ focus, hovered: hovered?.key ?? null, view });
+  live.current = { focus, hovered: hovered?.key ?? null, view };
+  /** What the pointer is on, ahead of React: the canvas reacts to it on the very next frame. */
+  const pointing = useRef<VizHit | null>(null);
+  /** Draws the next frame now instead of on the ambient schedule. */
+  const kick = useRef<() => void>(() => {});
+  const point = (hit: VizHit | null) => {
+    if (hit?.key === pointing.current?.key && hit?.category === pointing.current?.category) return;
+    pointing.current = hit;
+    live.current = { ...live.current, hovered: hit?.key ?? null, focus: hit?.category ?? state.hover ?? (moved ? state.selected : null) };
+    perfCount("hover.change");
+    if (!hoverAt) hoverAt = performance.now();
+    kick.current();
+    setHovered(hit);
+  };
+
+  useEffect(() => {
+    if (rect) canvas.resize(rect.width, rect.height, cell);
+  }, [canvas, rect?.width, rect?.height, cell]);
+
+  // Pointing at a category in the meter brings it forward here too, right away.
+  useEffect(() => kick.current(), [state.hover]);
+
+  useEffect(() => {
+    let last = performance.now();
+    let timer: NodeJS.Timeout | undefined;
+    let stopped = false;
+    let made: { state: AppState; focus: CategoryId | null; hovered: string | null; model: VizModel } | null = null;
+    const frame = () => {
+      if (stopped) return;
+      const start = performance.now();
+      const { focus, hovered, view } = live.current;
+      const state = store.get();
+      // Rebuild the model only when something it depends on changed.
+      if (!made || made.state !== state || made.focus !== focus || made.hovered !== hovered) {
+        made = { state, focus, hovered, model: vizModel(state, store, view, focus, hovered) };
+      }
+      canvas.setModel(made.model);
+      timed("viz.step", () => canvas.step((start - last) / 1000));
+      if (hoverAt) {
+        perfTime("hover.latency", performance.now() - hoverAt);
+        hoverAt = 0;
+      }
+      last = start;
+      // Terminal encoding and writes happen after present() returns. Bound the
+      // submission rate even when JS is fast, including during mouse movement.
+      const cost = performance.now() - start;
+      timer = setTimeout(frame, Math.max(GALAXY_FRAME_MS - cost, cost * 2));
+    };
+    timer = setTimeout(frame, 0);
+    // A hover change needs one frame, and it should not wait for the ambient
+    // schedule. Keep at least HOVER_FRAME_MS between frames so a fast pointer
+    // cannot flood the terminal.
+    kick.current = () => {
+      if (stopped) return;
+      clearTimeout(timer);
+      timer = setTimeout(frame, Math.max(0, HOVER_FRAME_MS - (performance.now() - last)));
+    };
+    return () => {
+      stopped = true;
+      kick.current = () => {};
+      clearTimeout(timer);
+      surface.close();
+    };
+  }, [canvas, store, surface]);
+
+  const selected = CATEGORY[state.selected];
+  const row = state.pane === "list" ? store.entries(state)[state.row] : undefined;
+  const caption = hovered
+    ? describe(state, hovered)
+    : row
+      ? describe(state, { key: row.path, category: state.selected })
+      : moved
+        ? `${selected.name} · ${size(state.scan.sizes[state.selected])} · ${selected.blurb}`
+        : view === "galaxy"
+          ? "each band is a category, as thick as its share of the disk · a strand per folder · sparkling strands are junk"
+          : "each block is a folder, sized by what it holds · bright blocks are junk or unused";
+
+  return (
+    <Box style={{ flexDirection: "column", flexGrow: 1, flexShrink: 1, gap: fs * 0.4, margin: { top: fs * 0.6 } }}>
+      <Box
+        ref={ref}
+        surface={surface}
+        style={{ width: "100%", flexGrow: 1, flexShrink: 1 }}
+        onMouseMove={({ x, y }) => {
+          perfCount("mouse.viz");
+          point(timed("hit.viz", () => canvas.hit(x - (rect?.x ?? 0), y - (rect?.y ?? 0))));
+        }}
+        onMouseLeave={() => point(null)}
+        onClick={({ x, y }) => {
+          const hit = canvas.hit(x - (rect?.x ?? 0), y - (rect?.y ?? 0));
+          if (!hit) return;
+          store.select(hit.category, "list");
+          const index = store.entries().findIndex((item) => item.path === hit.key);
+          if (index >= 0) store.setRow(index);
+        }}
+      />
+      <T fs={fs} color={hovered || row ? FG : MUTED} style={{ flexShrink: 0, ellipsis: true }}>
+        {caption}
+      </T>
     </Box>
   );
 }
@@ -342,7 +584,7 @@ function CategoryLine({ category, state, store, fs }: Ctx & { category: Category
         {focused ? "›" : selected ? "·" : ""}
       </T>
       <T fs={fs} color={category.color} style={{ width: ch(fs, 1) }}>■</T>
-      <T fs={fs} color={selected ? FG : dimmed ? FAINT : "#b5b5b5"} bold={selected} style={{ width: ch(fs, 12) }}>
+      <T fs={fs} color={selected ? FG : dimmed ? FAINT : SOFT} bold={selected} style={{ width: ch(fs, 12) }}>
         {category.name}
       </T>
       <T fs={fs} color={selected ? FG : MUTED} style={{ width: ch(fs, 9), justifyContent: "end" }}>{gb(bytes).padStart(9)}</T>
@@ -541,7 +783,7 @@ function ItemLine({ item, index, max, rowRef, ...ctx }: Ctx & { item: Item; inde
       </T>
       <T fs={fs} color={item.dir ? category.color : FAINT} style={{ width: ch(fs, 1) }}>{item.dir ? "▸" : ""}</T>
       <Box style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, overflow: "hidden" }}>
-        <T fs={fs} color={state.removing === item.path ? FAINT : selected ? FG : "#b5b5b5"} bold={selected} style={{ flexShrink: 1, ellipsis: true }}>
+        <T fs={fs} color={state.removing === item.path ? FAINT : selected ? FG : SOFT} bold={selected} style={{ flexShrink: 1, ellipsis: true }}>
           {name + (item.dir ? "/" : "")}
         </T>
         {state.stack.length === 0 ? (
@@ -580,6 +822,8 @@ function ItemDetails({ item, index, ...ctx }: Ctx & { item: Item; index: number 
   const forGood = deletesForGood(state.selected);
   const blocked = store.blocked(item);
   const armed = state.confirm?.kind === "item" && state.confirm.path === item.path;
+  const leftovers = armed && state.confirm?.kind === "item" ? state.confirm.leftovers : undefined;
+  const extra = Array.isArray(leftovers) ? leftovers.reduce((sum, i) => sum + i.size, 0) : 0;
   const removing = state.removing === item.path;
   const label = store.label(item);
   const verdict = VERDICT[label.verdict];
@@ -612,6 +856,19 @@ function ItemDetails({ item, index, ...ctx }: Ctx & { item: Item; index: number 
         </Box>
       ) : null}
 
+      {leftovers === "pending" ? (
+        <Box style={{ ...line, ...indent }}>
+          <T fs={fs} color={FAINT}>└ looking for what it left in ~/Library…</T>
+        </Box>
+      ) : Array.isArray(leftovers) ? (
+        <Box style={{ ...line, ...indent }}>
+          <T fs={fs} color={FAINT} style={{ margin: { right: ch(fs, 1) } }}>{leftovers.length > 0 ? "└ goes with it:" : "└ left nothing in ~/Library"}</T>
+          <T fs={fs} color={MUTED} style={{ flexShrink: 1, ellipsis: true }}>
+            {leftovers.map((i) => `${clean(basename(dirname(i.path)))}/${clean(basename(i.path))} ${size(i.size)}`).join("  ·  ")}
+          </T>
+        </Box>
+      ) : null}
+
       <Box style={{ ...line, ...indent, gap: ch(fs, 3) }}>
         {removing ? (
           <T fs={fs} color={MUTED}>{forGood ? "deleting…" : "moving to trash…"}</T>
@@ -622,7 +879,11 @@ function ItemDetails({ item, index, ...ctx }: Ctx & { item: Item; index: number 
             <Hint fs={fs} k="o" label={REVEAL_LABEL} onClick={() => void store.reveal(index)} />
             {state.selected === "system" ? null : armed ? (
               <T fs={fs} color={RED} bold onClick={() => store.removeItem(index)}>
-                {forGood ? `⌫ again to delete ${size(item.size)} for good` : `⌫ again to move ${size(item.size)} to trash`}
+                {forGood
+                  ? `⌫ again to delete ${size(item.size)} for good`
+                  : Array.isArray(leftovers) && leftovers.length > 0
+                    ? `⌫ again to move the app and ${leftovers.length} ${leftovers.length === 1 ? "leftover" : "leftovers"} (${size(item.size + extra)}) to trash`
+                    : `⌫ again to move ${size(item.size)} to trash`}
               </T>
             ) : blocked ? (
               <T fs={fs} color={FAINT}>{`can't remove: ${blocked.toLowerCase()}`}</T>
@@ -681,7 +942,7 @@ function Inside(ctx: Ctx) {
       {entries.length === 0 ? (
         <Empty {...ctx} />
       ) : (
-        <Box style={{ flexDirection: "column", flexGrow: 1, flexShrink: 1, overflow: "scroll", scrollbar: { width: 3, thumbColor: "#2a2a2a" } }}>
+        <Box style={{ flexDirection: "column", flexGrow: 1, flexShrink: 1, overflow: "scroll", scrollbar: { width: 3, thumbColor: THUMB } }}>
           {entries.map((item, index) => (
             <Box key={item.path} style={{ flexDirection: "column", flexShrink: 0 }}>
               <ItemLine {...ctx} item={item} index={index} max={max} rowRef={(node) => (rows.current[index] = node)} />
@@ -706,8 +967,8 @@ function Inside(ctx: Ctx) {
 function BottomLine({ state, fs }: Ctx) {
   const keys: Array<[string, string]> =
     state.pane === "list"
-      ? [["↑↓", "move"], ["→", "open"], ["←", "back"], ["g", "culprit"], ["f", "junk only"], ["o", "reveal"], ["⌫", "remove"], ["q", "quit"]]
-      : [["↑↓", "category"], ["→", "look inside"], ["f", "junk only"], ["c", "clear"], ...(state.drives.length > 1 ? [["v", "drive"] as [string, string]] : []), ["r", "rescan"], ["q", "quit"]];
+      ? [["↑↓", "move"], ["→", "open"], ["←", "back"], ["g", "culprit"], ["f", "junk only"], ["o", "reveal"], ["⌫", "remove"], ["u", "undo"], ["t", "view"], ["q", "quit"]]
+      : [["↑↓", "category"], ["→", "look inside"], ["f", "junk only"], ["c", "clear"], ...(state.drives.length > 1 ? [["v", "drive"] as [string, string]] : []), ["t", "view"], ["r", "rescan"], ["q", "quit"]];
   return (
     <Box style={{ justifyContent: "space-between", gap: fs * 2, flexShrink: 0 }}>
       <Box style={{ gap: fs * 1.4, flexShrink: 0 }}>
@@ -724,8 +985,12 @@ function BottomLine({ state, fs }: Ctx) {
 
 // ---- app ------------------------------------------------------------------------------
 
-export function App({ root, store }: { root: Root; store: Store }) {
+export function App({ root, store, forceTheme }: { root: Root; store: Store; forceTheme?: "light" | "dark" }) {
   const state = useSyncExternalStore(store.subscribe, store.get);
+  perfCount("render.app");
+  const colors = useTerminalColors();
+  const theme = useMemo(() => themeFrom(colors, forceTheme), [colors, forceTheme]);
+  applyTheme(theme);
   const info = root.info;
   const cells = info.renderer === "cells";
   const fs = Math.round(info.basePx * 0.85);
@@ -754,11 +1019,15 @@ export function App({ root, store }: { root: Root; store: Store }) {
           {scan.phase === "scanning" ? `${gb(scan.measured)} measured so far` : `${gb(scan.measured)} measured · ${size(excess)} above filesystem usage`}
         </T>
       ) : null}
-      {cells ? <CellMeter state={state} fs={fs} /> : <Meter root={root} store={store} fs={fs} />}
-      <Box style={{ flexGrow: 1, flexShrink: 1, gap: fs * 3, margin: { top: fs * 0.8 }, minWidth: 0 }}>
-        <Categories {...ctx} width={left} />
-        <Inside {...ctx} />
-      </Box>
+      {cells ? <CellMeter state={state} fs={fs} /> : <Meter root={root} store={store} fs={fs} galaxy={state.view !== "lists"} />}
+      {state.view !== "lists" && !cells ? (
+        <Viz {...ctx} root={root} view={state.view} key={state.view} />
+      ) : (
+        <Box style={{ flexGrow: 1, flexShrink: 1, gap: fs * 3, margin: { top: fs * 0.8 }, minWidth: 0 }}>
+          <Categories {...ctx} width={left} />
+          <Inside {...ctx} />
+        </Box>
+      )}
       <BottomLine {...ctx} />
     </Box>
   );

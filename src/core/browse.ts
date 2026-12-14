@@ -6,6 +6,7 @@ import type { CategoryId } from "./categories";
 import { isWhole, type Usage } from "./classify";
 import { homeTrash, type Layout } from "./layout";
 import { IS_MAC, OS_NAME } from "./platform";
+import { installedApps, isRunning, lastActivity, type Bundle } from "./apps";
 import { du, type Item } from "./scan";
 import { forgetTrashInfo, trashLinux } from "./trash";
 
@@ -201,35 +202,82 @@ async function looseFiles(path: string): Promise<Item[]> {
 
 /**
  * Last-opened dates from Spotlight where it has one (apps, documents, media),
- * otherwise the modification time. Linux has no Spotlight: see statUsage.
+ * otherwise the modification time. Apps get more evidence, strongest first:
+ * running now; the newer of Spotlight's date and the app's last write to its
+ * own Library files (apps started at login never update Spotlight); and for
+ * an app never opened at all, when it was installed. Linux has no Spotlight:
+ * see statUsage.
  */
 export async function usage(paths: string[]): Promise<Map<string, Usage>> {
   if (!IS_MAC) return statUsage(paths);
   const result = new Map<string, Usage>();
+  const apps = paths.filter((p) => p.endsWith(".app"));
+  const others = apps.length > 0 ? await installedApps() : [];
   for (let i = 0; i < paths.length; i += 40) {
     const batch = paths.slice(i, i + 40);
-    const opened = await new Promise<string[]>((done) => {
-      execFile("mdls", ["-raw", "-name", "kMDItemLastUsedDate", ...batch], { maxBuffer: 1 << 20 }, (error, stdout) => {
-        const values = stdout ? stdout.split("\0") : [];
-        done(values.length === batch.length ? values : []);
-      });
-    });
+    const [opened, added] = await Promise.all([spotlight(batch, "kMDItemLastUsedDate"), spotlight(batch, "kMDItemDateAdded")]);
     for (let j = 0; j < batch.length; j++) {
-      const value = opened[j];
-      const at = value && value !== "(null)" ? Date.parse(value.replace(" +0000", "Z").replace(" ", "T")) : NaN;
-      if (Number.isFinite(at)) {
-        result.set(batch[j], { at, kind: "opened" });
+      const path = batch[j];
+      if (path.endsWith(".app")) {
+        const found = await appUsage(path, opened[j], added[j], others);
+        if (found) result.set(path, found);
+        continue;
+      }
+      if (opened[j] !== null) {
+        result.set(path, { at: opened[j]!, kind: "opened" });
         continue;
       }
       try {
-        const stat = await fsp.stat(batch[j]);
-        result.set(batch[j], { at: stat.mtimeMs, kind: "changed" });
+        const stat = await fsp.stat(path);
+        result.set(path, { at: stat.mtimeMs, kind: "changed" });
       } catch {
         // vanished
       }
     }
   }
   return result;
+}
+
+/** One Spotlight date per path, null where Spotlight has none. */
+async function spotlight(paths: string[], name: string): Promise<Array<number | null>> {
+  const values = await new Promise<string[]>((done) => {
+    execFile("mdls", ["-raw", "-name", name, ...paths], { maxBuffer: 1 << 20 }, (_error, stdout) => {
+      const list = stdout ? stdout.split("\0") : [];
+      done(list.length === paths.length ? list : []);
+    });
+  });
+  return paths.map((_, i) => parseSpotlightDate(values[i]));
+}
+
+/** "2024-03-02 13:37:29 +0000" → milliseconds; null for "(null)" or nothing. */
+export function parseSpotlightDate(value: string | undefined): number | null {
+  if (!value || value === "(null)") return null;
+  const at = Date.parse(value.replace(" +0000", "Z").replace(" ", "T"));
+  return Number.isFinite(at) ? at : null;
+}
+
+/** The best evidence of when an app was last used. */
+async function appUsage(path: string, opened: number | null, added: number | null, others: Bundle[]): Promise<Usage | null> {
+  if (await isRunning(path)) return { at: Date.now(), kind: "running" };
+  const wrote = await lastActivity(path, undefined, others);
+  return pickAppUsage(opened, wrote, added ?? (await birth(path)));
+}
+
+/** Combines an app's dates: the newer of opened and wrote wins; with neither, it was never opened. */
+export function pickAppUsage(opened: number | null, wrote: number | null, installed: number | null): Usage | null {
+  if (opened !== null && (wrote === null || opened >= wrote)) return { at: opened, kind: "opened" };
+  if (wrote !== null) return { at: wrote, kind: "used" };
+  if (installed !== null) return { at: installed, kind: "installed" };
+  return null;
+}
+
+async function birth(path: string): Promise<number | null> {
+  try {
+    const stat = await fsp.stat(path);
+    return stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.mtimeMs;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -406,37 +454,61 @@ export function deletesForGood(category: CategoryId): boolean {
   return category === "caches" || category === "trash";
 }
 
-function run(file: string, args: string[]): Promise<void> {
+function run(file: string, args: string[]): Promise<string> {
   return new Promise((done, fail) => {
-    execFile(file, args, (error, _stdout, stderr) => {
+    execFile(file, args, (error, stdout, stderr) => {
       if (error) fail(new Error(stderr.trim() || error.message));
-      else done();
+      else done(stdout);
     });
   });
 }
 
 /**
  * Moves a file or folder to the Trash, where it can be put back from Finder or
- * the file manager, and returns roughly where it went.
+ * the file manager. Returns exactly where it went, or null when the Trash did
+ * not say (then undo cannot find it, and says so).
  */
-export async function moveToTrash(path: string, layout: Layout): Promise<string> {
+export async function moveToTrash(path: string, layout: Layout): Promise<string | null> {
   if (!IS_MAC) return trashLinux(path, layout.home);
+  let out: string;
   try {
     await fsp.access("/usr/bin/trash");
-    await run("/usr/bin/trash", [path]);
+    out = await run("/usr/bin/trash", ["-v", "-s", path]);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    await run("osascript", [
+    // Before macOS 15: Finder, which answers with the item's new place.
+    out = await run("osascript", [
       "-e",
       "on run argv",
       "-e",
-      'tell application "Finder" to delete (POSIX file (item 1 of argv) as alias)',
+      'tell application "Finder" to return POSIX path of ((delete (POSIX file (item 1 of argv) as alias)) as alias)',
       "-e",
       "end run",
       path,
     ]);
+    const dest = out.trim().replace(/\/$/, "");
+    return dest.startsWith("/") && (await present(dest)) ? dest : null;
   }
-  return trashPathFor(path, layout);
+  const dest = trashDestination(out);
+  return dest && (await present(dest)) ? dest : null;
+}
+
+/** Reads where `trash -v` put an item: `# Moved "/a/b" to "/Users/me/.Trash/b 10-11-12-345"`. */
+export function trashDestination(out: string): string | null {
+  const line = out.split("\n").reverse().find((l) => l.startsWith("# Moved \"") && l.endsWith("\""));
+  if (!line) return null;
+  const at = line.lastIndexOf('" to "');
+  return at < 0 ? null : line.slice(at + 6, -1);
+}
+
+/** True when something is at a path, or a privacy rule hides it (~/.Trash without Full Disk Access). */
+async function present(path: string): Promise<boolean> {
+  try {
+    await fsp.lstat(path);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
 }
 
 /** Where moving an item to the Trash puts it, near enough to list it there (and for dry runs). */
@@ -458,7 +530,7 @@ export async function deleteForGood(path: string, category: CategoryId): Promise
  * selected (Nautilus, Dolphin, Nemo, Thunar), else just opens its folder.
  */
 export async function reveal(path: string): Promise<void> {
-  if (IS_MAC) return run("open", ["-R", path]);
+  if (IS_MAC) return void (await run("open", ["-R", path]));
   const uri = pathToFileURL(path).href.replace(/,/g, "%2C");
   try {
     await run("dbus-send", [

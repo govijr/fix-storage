@@ -14,8 +14,14 @@ export type Verdict = "junk" | "unused" | "yours" | "system";
 export interface Usage {
   /** Milliseconds since epoch. */
   at: number;
-  /** "opened" when a last-opened date is known, "changed" when only the modification time is. */
-  kind: "opened" | "changed";
+  /**
+   * opened:    a last-opened date is known (Spotlight, or a newer access time on Linux).
+   * changed:   only the modification time is known.
+   * used:      an app wrote to its own Library files then, more recently than it was opened.
+   * installed: an app that was never opened; when it was added.
+   * running:   an app running right now.
+   */
+  kind: "opened" | "changed" | "used" | "installed" | "running";
 }
 
 export interface Label {
@@ -84,6 +90,16 @@ const INSTALLERS = new Set([".dmg", ".pkg", ".mpkg", ".iso", ".xip", ".deb", ".r
 const ARCHIVES = new Set([".zip", ".tar", ".gz", ".tgz", ".rar", ".7z", ".bz2", ".xz"]);
 const SCREEN_CAPTURE = /^(screen recording|screenshot|cleanshot|screen shot|recording)\b/i;
 
+/** "not opened", "not touched", "not used": how to say an item has sat idle. */
+function idleVerb(kind: Usage["kind"]): string {
+  return kind === "opened" ? "not opened" : kind === "used" ? "not used" : "not touched";
+}
+
+/** "not opened in 7 months", or "never opened · installed 2 years ago". */
+function idleText(usage: Usage, since: number): string {
+  return usage.kind === "installed" ? `never opened · installed ${ago(since)}` : `${idleVerb(usage.kind)} in ${age(since)}`;
+}
+
 function idle(usage: Usage | undefined, now: number): number | null {
   return usage ? now - usage.at : null;
 }
@@ -128,8 +144,7 @@ export function classify(item: Item, category: CategoryId, usage?: Usage, now: n
   const lower = name.toLowerCase();
   const ext = extname(lower);
   const since = idle(usage, now);
-  const untouched =
-    since !== null && usage && since > 30 * DAY ? ` · ${usage.kind === "opened" ? "not opened" : "not touched"} in ${age(since)}` : "";
+  const untouched = since !== null && usage && since > 30 * DAY ? ` · ${idleText(usage, since)}` : "";
 
   if (category === "system") return { verdict: "system", reason: systemReason(path) };
   if (category === "trash") return { verdict: "junk", reason: "already in the trash" };
@@ -185,12 +200,15 @@ export function classify(item: Item, category: CategoryId, usage?: Usage, now: n
     return { verdict: "system", reason: "installed software · uninstall it with your package manager" };
 
   // Nothing about the name says junk; fall back to how long it has sat there.
+  if (usage?.kind === "running") return { verdict: "yours", reason: "running now · quit it before removing it" };
   if (since !== null && usage) {
-    const verb = usage.kind === "opened" ? "not opened" : "not touched";
-    if (since > 365 * DAY) return { verdict: "unused", reason: `${verb} in ${age(since)}` };
+    if (since > 365 * DAY) return { verdict: "unused", reason: idleText(usage, since) };
     if (since > 180 * DAY && (ext === ".app" || category === "movies" || path.includes("/Downloads/")))
-      return { verdict: "unused", reason: `${verb} in ${age(since)}` };
-    return { verdict: "yours", reason: `${usage.kind} ${ago(since)}` };
+      return { verdict: "unused", reason: idleText(usage, since) };
+    // An app nobody has opened in a few months, which was not just installed.
+    if (usage.kind === "installed" && ext === ".app" && since > 90 * DAY) return { verdict: "unused", reason: idleText(usage, since) };
+    const what = usage.kind === "used" ? "last active" : usage.kind;
+    return { verdict: "yours", reason: `${what} ${ago(since)}` };
   }
   return { verdict: "yours", reason: "" };
 }

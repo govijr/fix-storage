@@ -1,5 +1,6 @@
 import { CATEGORIES, type Rgb } from "../core/categories";
 import type { ScanSnapshot } from "../core/scan";
+import { theme } from "./theme";
 
 const UNMEASURED = "unmeasured";
 
@@ -52,7 +53,6 @@ interface Placed {
   level: number;
 }
 
-const WHITE: Rgb = [255, 255, 255];
 export const BAR_ROWS = 7;
 /** Empty rows above the bar where particles fly. */
 export const HEADROOM_ROWS = 3;
@@ -82,10 +82,7 @@ export class BarCanvas {
   private edge = 0;
   private model: BarModel = { segments: [], hover: null, scanning: false, clearing: null };
 
-  constructor(
-    private readonly presenter: Presenter,
-    private readonly background: Rgb,
-  ) {}
+  constructor(private readonly presenter: Presenter) {}
 
   resize(width: number, height: number, cell: number) {
     width = Math.max(1, Math.floor(width));
@@ -131,7 +128,7 @@ export class BarCanvas {
       else moving = true;
       this.shown.set(segment.id, to);
 
-      const wanted = hover === null ? 1 : hover === segment.id ? 1.15 : 0.4;
+      const wanted = hover === null ? 1 : hover === segment.id ? 1.15 : 0.82;
       const current = this.level.get(segment.id) ?? 1;
       let next = current + (wanted - current) * fade;
       if (Math.abs(wanted - next) < 0.01) next = wanted;
@@ -170,7 +167,7 @@ export class BarCanvas {
         vy: -(30 + Math.random() * 130) * scale,
         life: span,
         span,
-        color: Math.random() < 0.35 ? WHITE : color,
+        color: Math.random() < 0.35 ? theme().ink : color,
       });
     }
     if (this.particles.length > 900) this.particles.splice(0, this.particles.length - 900);
@@ -252,7 +249,8 @@ export class BarCanvas {
   }
 
   private draw() {
-    const { width, height, cell, buffer, background } = this;
+    const { width, height, cell, buffer } = this;
+    const { bg: background, ink: WHITE, light } = theme();
     const { clearing } = this.model;
     const top = this.top;
 
@@ -278,7 +276,7 @@ export class BarCanvas {
 
     for (const p of this.placed) {
       // A faint wash behind each segment's dots; no outline.
-      this.block(p.x0, top, p.x1, height, p.color, 0.07 * p.level, 0.07 * p.level);
+      this.block(p.x0, top, p.x1, height, p.color, 0.12 * p.level, 0.12 * p.level);
     }
 
     const columns = Math.floor(width / cell);
@@ -300,7 +298,7 @@ export class BarCanvas {
       for (let row = 0; row < BAR_ROWS; row++) {
         const cy = top + row * cell + cell / 2;
         if (!within) {
-          if (segment === undefined || cx > segment.x1 || cx < segment.x0) this.dot(cx, cy, radius * 0.8, WHITE, 0.05, 0);
+          if (segment === undefined || cx > segment.x1 || cx < segment.x0) this.dot(cx, cy, radius * 0.8, WHITE, light ? 0.09 : 0.05, 0);
           continue;
         }
         const kind = hash(column, row);
@@ -310,9 +308,9 @@ export class BarCanvas {
         if (hot > 0 && kind < 0.35 + hot * 0.65) {
           this.dot(cx, cy, radius, WHITE, Math.min(1, 0.6 + hot * 0.4), 0.3 * hot);
         } else if (kind < 0.5) {
-          this.dot(cx, cy, radius, segment.color, 0.45 * twinkle * level, 0);
+          this.dot(cx, cy, radius, segment.color, Math.min(1, (light ? 1.15 : 0.8) * twinkle * level), 0);
         } else if (kind < 0.86) {
-          this.dot(cx, cy, radius, segment.color, 0.95 * twinkle * level, 0);
+          this.dot(cx, cy, radius, segment.color, Math.min(1, (light ? 1.4 : 1.1) * twinkle * level), 0.18 * twinkle * Math.min(1, level));
         } else {
           this.dot(cx, cy, radius, WHITE, Math.min(1, 0.95 * twinkle * level), 0.22 * twinkle * Math.min(1, level));
         }

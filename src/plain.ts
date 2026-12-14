@@ -3,6 +3,7 @@ import { demoDrives, demoLayout, demoSpace, startDemoScan } from "./core/demo";
 import { describePartition, listDrives, mountCommand, pickDrive, type Drive, type Partition } from "./core/drives";
 import { capacity, gb, size, tilde } from "./core/format";
 import { layoutFor, type Layout } from "./core/layout";
+import { Journal } from "./core/journal";
 import { IS_MAC } from "./core/platform";
 import { diskSpace, startScan, type ScanSnapshot } from "./core/scan";
 
@@ -15,9 +16,36 @@ export function driveArg(args: string[]): string | undefined {
   return undefined;
 }
 
+/** `fix-storage --undo`: puts the last thing moved to the Trash back where it was. */
+async function runUndo(json: boolean): Promise<void> {
+  const journal = new Journal();
+  const result = await journal.undo();
+  if (json) {
+    process.stdout.write(JSON.stringify(result ? { title: result.receipt.title, restored: result.restored, missing: result.missing, failed: result.failed } : null, null, 2) + "\n");
+    return;
+  }
+  if (!result) {
+    process.stdout.write("Nothing to undo: nothing moved to the Trash is on record.\n");
+    return;
+  }
+  const lines = [`Undo: ${result.receipt.title}, removed ${new Date(result.receipt.at).toLocaleString()}`];
+  for (const m of result.restored) lines.push(`  put back   ${tilde(m.from)}  ${size(m.size)}`);
+  for (const m of result.missing) lines.push(`  gone       ${tilde(m.from)}  (no longer in the Trash)`);
+  for (const { item, reason } of result.failed) lines.push(`  kept       ${tilde(item.from)}  (${reason})`);
+  process.stdout.write(lines.join("\n") + "\n");
+  if (result.restored.length === 0) process.exitCode = 1;
+}
+
 /** Text and JSON output, for terminals without graphics and for scripts. Never deletes anything. */
 export async function runPlain(args: string[]): Promise<void> {
   const json = args.includes("--json");
+  if (args.includes("--undo")) {
+    if (args.includes("--demo") || args.includes("--dry-run")) {
+      process.stdout.write("Nothing to undo: --demo and --dry-run never remove anything.\n");
+      return;
+    }
+    return runUndo(json);
+  }
   const demo = args.includes("--demo");
   const { drives, unmounted } = demo ? { drives: demoDrives(), unmounted: [] as Partition[] } : await listDrives();
 

@@ -22,6 +22,11 @@ Usage: fix-storage [options]
   --demo         Interactive view on a made-up disk. Reads and deletes nothing.
   --plain        Print a text summary and exit. Deletes nothing.
   --json         Print the summary as JSON and exit. Deletes nothing.
+  --undo         Put the last thing moved to the Trash back where it was, and
+                 exit. The same as pressing u in the interactive view.
+  --view <v>     Start in a view: lists (the default), galaxy or map. Press t
+                 to switch views while it runs.
+  --theme <t>    light or dark. By default it follows the terminal's colors.
 ${linux ? `  --drives       List mounted drives, and partitions that are not mounted, and exit.
   --drive <d>    Start on drive <d>: its number from --drives, its name, mount
                  point, label or device, or any path on it.
@@ -33,7 +38,7 @@ if (args.includes("-h") || args.includes("--help")) {
   process.exit(0);
 }
 
-const known = new Set(["--dry-run", "--demo", "--plain", "--json", "--drives"]);
+const known = new Set(["--dry-run", "--demo", "--plain", "--json", "--drives", "--undo"]);
 let unknown;
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
@@ -43,6 +48,18 @@ for (let i = 0; i < args.length; i++) {
       process.exit(2);
     }
     i++;
+  } else if (arg === "--view" || arg.startsWith("--view=")) {
+    const value = arg === "--view" ? args[++i] : arg.slice("--view=".length);
+    if (!["lists", "galaxy", "map"].includes(value)) {
+      process.stderr.write(`fix-storage: --view takes lists, galaxy or map\n\n${HELP}`);
+      process.exit(2);
+    }
+  } else if (arg === "--theme" || arg.startsWith("--theme=")) {
+    const value = arg === "--theme" ? args[++i] : arg.slice("--theme=".length);
+    if (!["light", "dark"].includes(value)) {
+      process.stderr.write(`fix-storage: --theme takes light or dark\n\n${HELP}`);
+      process.exit(2);
+    }
   } else if (!known.has(arg) && !arg.startsWith("--drive=")) {
     unknown = arg;
     break;
@@ -163,7 +180,7 @@ function linuxPreflight(pixelDir) {
   return true;
 }
 
-if (args.includes("--plain") || args.includes("--json") || args.includes("--drives") || !process.stdout.isTTY) {
+if (args.includes("--plain") || args.includes("--json") || args.includes("--drives") || args.includes("--undo") || !process.stdout.isTTY) {
   runPlain();
 } else {
   const pixel = require.resolve("@zenbu-labs/pixel/package.json", { paths: [appDir] });

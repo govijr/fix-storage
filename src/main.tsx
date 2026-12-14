@@ -1,11 +1,23 @@
+import { perfExtra } from "./ui/perf";
 import { createRoot } from "@zenbu-labs/pixel";
 import { driveArg } from "./plain";
 import { App } from "./ui/app";
-import { Store } from "./ui/store";
+import { Store, VIEWS, type View } from "./ui/store";
+import { forcedTheme } from "./ui/theme";
 
 const argv = process.argv.slice(2);
 const args = new Set(argv);
-const store = new Store({ demo: args.has("--demo"), dryRun: args.has("--dry-run"), drive: driveArg(argv) });
+
+/** --view tree, --view=map */
+function viewArg(list: string[]): View | undefined {
+  for (let i = 0; i < list.length; i++) {
+    const value = list[i] === "--view" ? list[i + 1] : list[i].startsWith("--view=") ? list[i].slice(7) : undefined;
+    if (value !== undefined) return (VIEWS as string[]).includes(value) ? (value as View) : undefined;
+  }
+  return undefined;
+}
+
+const store = new Store({ demo: args.has("--demo"), dryRun: args.has("--dry-run"), drive: driveArg(argv), view: viewArg(argv) });
 
 const quit = () => {
   store.stop();
@@ -92,6 +104,8 @@ const root = createRoot({
     if (key === "q") return quit(), true;
     if (key === "r") return store.rescan(), true;
     if (key === "f") return store.toggleJunkOnly(), true;
+    if (key === "u") return void store.undo(), true;
+    if (key === "t" || key === "T") return store.cycleView(mods.shift || key === "T" ? -1 : 1), true;
     if (key === "v" || key === "V") return store.nextDrive(mods.shift || key === "V" ? -1 : 1), true;
     if (/^[1-9]$/.test(key)) {
       const index = Number(key) - 1;
@@ -107,9 +121,10 @@ const root = createRoot({
 });
 
 function render() {
-  root.render(<App root={root} store={store} />);
+  root.render(<App root={root} store={store} forceTheme={forcedTheme(argv)} />);
 }
 
 root.setTitle("fix-storage");
+perfExtra(() => ({ engine: root.surfaceStats(), presented: root.framesPresented() }));
 render();
 store.rescan();

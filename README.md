@@ -25,9 +25,10 @@ curl -fsSL https://raw.githubusercontent.com/govijr/fix-storage/main/install.sh 
 
 - **Finds the culprit.** Under every big folder it prints where the space actually is, following the biggest subfolder down: `└ mostly in app/node_modules/  31.2 GB · 77%  junk`. Press `g` to jump straight there.
 - **Labels everything.** Each item is tagged `junk`, `unused`, `system` or left as yours, with a one-line reason: *rebuilds with npm install · not touched in 7 months*, *installer · not needed once installed*, *screen capture from 3 weeks ago*.
-- **Shows when you last used it.** Last-opened dates come from Spotlight (on Linux, from file access times), so an app you haven't opened in two years stands out.
+- **Shows when you last used it.** Last-opened dates come from Spotlight (on Linux, from file access times), so an app you haven't opened in two years stands out. Apps that start at login are dated by their own recent activity, and running apps are never called unused.
+- **Removes apps completely.** Deleting a Mac app takes its leftovers in `~/Library` with it, listed before you confirm.
 - **Every drive, dual boot included (Linux).** Each mounted drive gets its own scan; a Windows partition or another Linux install is shown look only, with labels that say what to do about it from that system.
-- **Clears safely.** Caches and the Trash are cleared for good; everything else goes to the Trash so you can get it back. Nothing is removed without a second keypress.
+- **Clears safely, and undoes.** Caches and the Trash are cleared for good; everything else goes to the Trash, and `u` puts the last removal back. Nothing is removed without a second keypress, and every removal is logged.
 - **Feels like a terminal tool.** One monospace font, keyboard first, mouse optional, with a live dot-matrix disk meter drawn in real pixels.
 
 ## Install
@@ -78,6 +79,8 @@ fix-storage --dry-run    # same, but deleting only pretends
 fix-storage --demo       # a made-up disk, to try the interface; reads and deletes nothing
 fix-storage --plain      # print a text summary and exit
 fix-storage --json       # print the summary as JSON and exit
+fix-storage --undo       # put the last thing moved to the Trash back where it was
+fix-storage --view galaxy  # start with the disk drawn as a river of stardust (or --view map for a treemap)
 
 # Linux
 fix-storage --drives             # list mounted drives, and partitions that are not mounted
@@ -101,9 +104,11 @@ fix-storage --plain --drive 2    # text summary of the second drive
 | `f` | show only junk and unused | show only junk and unused |
 | `o` / `Space` | | reveal in Finder, or in the file manager on Linux |
 | `⌫` / `d` | | move to Trash, or delete for caches and Trash (press twice) |
+| `u` | put back the last thing moved to the Trash | put back the last thing moved to the Trash |
 | `c` | clear all caches / empty the Trash (press twice) | |
 | `v` / `1`–`9` | next drive / that drive (Linux) | next drive / that drive (Linux) |
 | `Tab` | switch panes | switch panes |
+| `t` | switch view: lists, galaxy, treemap | switch view: lists, galaxy, treemap |
 | `r` / `q` | rescan / quit | rescan / quit |
 
 Everything is clickable too: categories, the disk meter, rows, the breadcrumb, the drive names and every action.
@@ -130,7 +135,7 @@ Partitions that are not mounted, such as the Windows side of a dual boot, are li
 | Label | Meaning | Examples |
 | --- | --- | --- |
 | `junk` | Rebuilds by itself or is a leftover. Removing it loses nothing. | `node_modules`, `.next`, `__pycache__`, Pods, Xcode DerivedData, iOS DeviceSupport, `.dmg`/`.pkg`/`.deb`/`.rpm` installers, Steam shader caches, caches, the Trash |
-| `unused` | Probably not needed, but your call. | build output, `.venv`, old simulators, Xcode archives, iPhone backups, archives in Downloads, screen recordings older than two weeks, anything not opened in a year |
+| `unused` | Probably not needed, but your call. | build output, `.venv`, old simulators, Xcode archives, iPhone backups, archives in Downloads, screen recordings older than two weeks, anything not opened in a year, apps never opened in three months |
 | `system` | A tool manages it; removing it by hand breaks the tool. The reason says which command to use instead. | Docker's disk image, Ollama models, Homebrew, Flatpak, Snap, packages under `/usr` and `/opt` |
 | *(none)* | Yours and in use. | everything else |
 
@@ -146,6 +151,9 @@ For a folder, fix-storage runs one `du` pass over it, then follows the biggest c
 - **Everything else** is moved to the Trash (with macOS's own `trash` command, or Finder on older systems; on Linux, the freedesktop.org trash your file manager uses), so you can drag it back out. The space comes back once you empty the Trash.
 - **Never removed:** System data, anything under `/System` or `/private`, your Keychains, Preferences, Mail, Messages, Photos and Safari data, the top-level folders the scan measures, and anything outside them.
 - **Never removed on Linux:** anything under `/usr`, `/etc`, `/var`, `/opt`, `/boot` and the other system folders, Flatpak's own folders, active swap files, `~/.ssh`, `~/.gnupg`, your keyrings and browser profiles, and anything on a Windows partition, another Linux install or a boot partition.
+- **Apps** go with their leftovers in `~/Library`: entries in Application Support, Caches, Containers, Group Containers, Preferences, Saved Application State, HTTPStorages, WebKit, Logs and Cookies named exactly after the app's bundle identifier (or the identifier extended at a dot, like `com.acme.app.helper`), and folders in Application Support, Caches and Logs named exactly after the app. Nothing is matched on part of a name; Apple's apps, entries another installed app could own, and data under a vendor folder (such as `Application Support/Google/Chrome`) are left alone. The list shows before the second keypress. A running app cannot be removed until you quit it.
+- **Undo** (`u`, or `fix-storage --undo`) puts the last removal back, every piece of it, as long as it is still in the Trash and nothing new has taken its old place. Things deleted for good cannot come back.
+- **Log.** Every scan, removal, undo and failure is a line in `~/Library/Logs/fix-storage/activity.log` (on Linux, `~/.local/state/fix-storage/activity.log`), and the receipts undo uses sit next to it (`~/Library/Application Support/fix-storage/receipts.jsonl` on macOS). Nothing is sent anywhere.
 - `--dry-run` and `--demo` never touch the disk.
 
 ## Uninstall
@@ -177,6 +185,8 @@ src/
     platform.ts     the few things that differ between macOS and Linux
     classify.ts     junk / unused / system labels and their reasons
     browse.ts       folder listing, culprits, last-used dates, reveal, trash
+    apps.ts         mac apps: bundle ids, running or not, last activity, leftovers
+    journal.ts      receipts for undo, and the activity log
     trash.ts        the freedesktop.org trash (Linux)
     clean.ts        clearing a whole category
     demo.ts         the made-up demo disks

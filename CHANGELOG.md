@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Two new views, switched with `t` or picked at start with `--view galaxy|map`. The galaxy draws the disk as a river of stardust: the full height is the drive's capacity, each category a band as thick as its share, a strand per folder, junk glittering, free space the sky above. The treemap shows every folder as a block of flickering glyph dots. Clearing makes what you removed thin out or fall away while a dot-matrix counter shows the space freed.
+- The interface follows the terminal's colors, light or dark. `--theme light|dark` overrides it.
+- Undo: `u` (or `fix-storage --undo`) puts the last thing moved to the Trash back where it was, from this run or an earlier one, until the Trash is emptied. Each removal is kept as a receipt of where every piece was and where it went.
+- An activity log of scans, removals, undos and failures: `~/Library/Logs/fix-storage/activity.log` on macOS, `~/.local/state/fix-storage/activity.log` on Linux. It rotates at 1 MB.
+- Removing a Mac app takes the files it left in `~/Library` with it (preferences, caches, containers, saved state, support folders). They are listed before the second press, go to the Trash with the app, and come back with it on undo. Matching is strict: the exact bundle identifier or app name, or the identifier extended at a dot. Apple's apps and anything another installed app could own are left alone.
+
+### Changed
+
+- Better "unused" for Mac apps. A running app is never labelled unused and cannot be removed until you quit it. An app that has written to its own Library files more recently than Spotlight says it was opened (common for apps that start at login) is dated by that. An app never opened says so, with when it was installed.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added

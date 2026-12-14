@@ -1,4 +1,4 @@
-import { basename } from "node:path";
+import { basename, join, sep } from "node:path";
 import { CATEGORIES, CATEGORY, CLEARABLE, type CategoryId } from "../core/categories";
 import { classify, type Label, type Usage } from "../core/classify";
 import {
@@ -19,7 +19,9 @@ import {
   trashPathFor,
   type ListHandle,
 } from "../core/browse";
+import { findLeftovers, forgetApps, isRunning } from "../core/apps";
 import { clean, plan, type Clearable } from "../core/clean";
+import { Journal, type Moved } from "../core/journal";
 import { demoDrives, demoLayout, demoPlan, startDemoScan } from "../core/demo";
 import { listDrives, pickDrive, type Drive, type Partition } from "../core/drives";
 import { size, tilde } from "../core/format";
@@ -35,6 +37,10 @@ export interface Action {
 
 /** Which side of the screen the arrow keys move in. */
 export type Pane = "sidebar" | "list";
+
+/** What fills the lower half: the category and folder lists, the disk as a river of stardust, or as a treemap. */
+export type View = "lists" | "galaxy" | "map";
+export const VIEWS: View[] = ["lists", "galaxy", "map"];
 
 /** A folder opened inside the detail pane. */
 export interface Level {
@@ -67,8 +73,12 @@ export interface AppState {
   listing: boolean;
   /** Category-wide clearing in progress. */
   action: Action | null;
-  /** What is waiting for a second press: a category to clear, or one item to remove. */
-  confirm: { kind: "category"; id: Clearable } | { kind: "item"; path: string } | null;
+  /**
+   * What is waiting for a second press: a category to clear, or one item to
+   * remove. For a Mac app, the files it left in ~/Library go with it;
+   * "pending" while they are being found.
+   */
+  confirm: { kind: "category"; id: Clearable } | { kind: "item"; path: string; leftovers?: Item[] | "pending" } | null;
   /** Item being moved or deleted right now. */
   removing: string | null;
   /** Estimated bytes cleared since the app started. */
@@ -81,6 +91,7 @@ export interface AppState {
   culprits: Record<string, Culprit | "pending">;
   /** Show only things labelled junk or unused. */
   junkOnly: boolean;
+  view: View;
 }
 
 export interface Options {
@@ -88,6 +99,7 @@ export interface Options {
   dryRun: boolean;
   /** Drive to open first: a number, name, mount point or any path on it. */
   drive?: string;
+  view?: View;
 }
 
 type Listener = () => void;
@@ -119,6 +131,7 @@ export class Store {
     usage: {},
     culprits: {},
     junkOnly: false,
+    view: "lists",
   };
   private listeners = new Set<Listener>();
   private scanHandle: ScanHandle | null = null;
@@ -132,8 +145,18 @@ export class Store {
   private scans = new Map<string, ScanSnapshot>();
   /** Bumped on every drive load, so a slow one that was overtaken is dropped. */
   private loads = 0;
+  /** Receipts for undo, and the activity log. */
+  readonly journal = new Journal();
 
-  constructor(readonly options: Options) {}
+  constructor(readonly options: Options) {
+    if (options.view) this.state = { ...this.state, view: options.view };
+  }
+
+  /** Steps through the lists, the tree and the treemap. */
+  cycleView(step = 1) {
+    const index = VIEWS.indexOf(this.state.view);
+    this.set({ view: VIEWS[(index + step + VIEWS.length) % VIEWS.length] });
+  }
 
   get = (): AppState => this.state;
 
@@ -275,7 +298,8 @@ export class Store {
     this.stopWork();
     forgetAllSizes();
     this.scans.clear();
-    this.set({ scan: emptySnapshot(), note: null, stack: [], children: [], listing: false, row: 0, culprits: {} });
+    this.set({ scan: emptySnapshot(), note: null, stack: [], children: [], listing: false, row: 0, culprits: {}, usage: {} });
+    forgetApps();
     const current = this.state.drives[this.state.drive];
     void this.load(async () => {
       const { drives, unmounted } = this.options.demo ? { drives: demoDrives(), unmounted: [] } : await listDrives();
@@ -310,6 +334,7 @@ export class Store {
       return;
     }
     const start = this.options.demo ? startDemoScan : startScan;
+    if (!this.pretend) void this.journal.log("scan", drive.mount);
     const handle = start(layout, (scan) => {
       if (this.scanHandle !== handle) return;
       if (scan.phase === "done") this.scans.set(drive.id, scan);
@@ -517,6 +542,7 @@ export class Store {
     if (layout.lookOnly) return layout.lookOnly.charAt(0).toUpperCase() + layout.lookOnly.slice(1) + ".";
     if (selected === "system") return IS_MAC ? "macOS manages System data." : `${OS_NAME} manages System data · the label says how to shrink it.`;
     if (this.options.demo) return null;
+    if (this.state.usage[item.path]?.kind === "running") return `Quit ${basename(item.path, ".app")} first.`;
     return cannotRemove(item.path, layout);
   }
 
@@ -546,98 +572,188 @@ export class Store {
       return;
     }
     if (state.confirm?.kind === "item" && state.confirm.path === item.path) {
+      const { leftovers } = state.confirm;
+      if (leftovers === "pending") {
+        this.set({ note: "Still looking for what this app left behind…" });
+        return;
+      }
       this.clearConfirm();
-      void this.runRemove(item);
+      void this.runRemove(item, leftovers ?? []);
       return;
     }
-    this.arm({ kind: "item", path: item.path });
+    const app = IS_MAC && item.path.endsWith(".app") && !deletesForGood(state.selected);
+    this.arm({ kind: "item", path: item.path, ...(app ? { leftovers: "pending" as const } : {}) });
     if (row !== state.row) this.set({ row, pane: "list" });
+    if (app) void this.lookForLeftovers(item);
   }
 
-  private async runRemove(item: Item) {
+  /** Finds the files an app left in ~/Library, while its removal waits for the second press. */
+  private async lookForLeftovers(app: Item) {
+    const found = this.options.demo ? demoLeftovers(app.path) : await findLeftovers(app.path).catch(() => [] as Item[]);
+    const layout = this.state.layout;
+    const removable = found.filter((i) => this.options.demo || (layout && !cannotRemove(i.path, layout)));
+    const { confirm } = this.state;
+    if (confirm?.kind !== "item" || confirm.path !== app.path) return;
+    // Give the person time to read the list before the confirmation runs out.
+    this.arm({ kind: "item", path: app.path, leftovers: removable }, 8000);
+  }
+
+  /** Category whose folders hold a path: the innermost root that contains it. */
+  private categoryOf(path: string): CategoryId | null {
+    let best: { length: number; category: CategoryId } | null = null;
+    for (const root of this.state.layout?.roots ?? []) {
+      if ((path.startsWith(root.path + sep) || path === root.path) && (!best || root.path.length > best.length)) {
+        best = { length: root.path.length, category: root.category };
+      }
+    }
+    return best?.category ?? null;
+  }
+
+  /** Puts back the last thing moved to the Trash, from this run or an earlier one. */
+  async undo() {
+    if (this.state.action || this.state.removing) return;
+    if (this.pretend) {
+      this.set({ note: this.options.demo ? "Demo: nothing was really removed, so there is nothing to undo." : "Dry run: nothing was really removed, so there is nothing to undo." });
+      return;
+    }
+    this.clearConfirm();
+    this.set({ note: "Putting it back…" });
+    const result = await this.journal.undo().catch((e: unknown) => {
+      this.set({ note: `Could not undo: ${e instanceof Error ? e.message : String(e)}` });
+      return undefined;
+    });
+    if (result === undefined) return;
+    if (result === null) {
+      this.set({ note: "Nothing to undo: nothing moved to the Trash is on record." });
+      return;
+    }
+    const { receipt, restored, missing, failed } = result;
+    const parts: string[] = [];
+    if (restored.length > 0) {
+      const bytes = restored.reduce((sum, m) => sum + m.size, 0);
+      parts.push(`Put back ${receipt.title} (${size(bytes)}).`);
+    }
+    if (missing.length > 0) parts.push(`${missing.length} ${missing.length === 1 ? "piece is" : "pieces are"} no longer in the Trash.`);
+    if (failed.length > 0) parts.push(`${failed.length} could not come back: ${failed[0].reason}.`);
+    if (restored.length > 0) this.rescan();
+    this.set({ note: parts.join(" ") || "Nothing came back." });
+  }
+
+  private async runRemove(item: Item, leftovers: Item[] = []) {
     const category = this.state.selected;
     const layout = this.state.layout;
     if (!layout) return;
     const forGood = deletesForGood(category);
+    if (IS_MAC && !this.options.demo && item.path.endsWith(".app") && (await isRunning(item.path))) {
+      this.set({ note: `${basename(item.path, ".app")} is running. Quit it first.` });
+      return;
+    }
     this.set({ removing: item.path, note: null });
 
-    let ok = true;
-    let error = "";
-    let trashed = trashPathFor(item.path, layout);
-    if (this.pretend) {
-      await new Promise((done) => setTimeout(done, 450));
-    } else {
-      try {
-        if (forGood) await deleteForGood(item.path, category);
-        else trashed = await moveToTrash(item.path, layout);
-      } catch (e) {
-        ok = false;
-        error = e instanceof Error ? e.message : String(e);
-      }
-    }
-
-    if (!ok) {
-      const short = error.split("\n")[0].slice(0, 120);
+    // What went where, for the receipt and for updating the lists.
+    const gone: Array<{ item: Item; category: CategoryId; trashed: string | null }> = [];
+    const moved: Moved[] = [];
+    try {
+      let trashed: string | null = null;
+      if (this.pretend) await new Promise((done) => setTimeout(done, 450));
+      else if (forGood) await deleteForGood(item.path, category);
+      else trashed = await moveToTrash(item.path, layout);
+      gone.push({ item, category, trashed });
+      moved.push({ from: item.path, to: trashed, size: item.size, dir: item.dir });
+    } catch (e) {
+      const short = (e instanceof Error ? e.message : String(e)).split("\n")[0].slice(0, 120);
+      if (!this.pretend) void this.journal.log("failed", item.path, short);
       this.set({ removing: null, note: `Could not remove ${basename(item.path)}${short ? `: ${short}` : "."}` });
       return;
     }
 
+    // An app's leftovers always go to the Trash, so undo can bring them back too.
+    let skipped = 0;
+    for (const extra of leftovers) {
+      const where = this.categoryOf(extra.path) ?? category;
+      if (this.pretend) {
+        gone.push({ item: extra, category: where, trashed: null });
+        continue;
+      }
+      try {
+        if (cannotRemove(extra.path, layout)) throw new Error("protected");
+        const trashed = await moveToTrash(extra.path, layout);
+        gone.push({ item: extra, category: where, trashed });
+        moved.push({ from: extra.path, to: trashed, size: extra.size, dir: extra.dir });
+      } catch (e) {
+        skipped++;
+        void this.journal.log("failed", extra.path, e instanceof Error ? e.message.split("\n")[0] : String(e));
+      }
+    }
+    const count = gone.length - 1;
+    const title = count > 0 ? `${basename(item.path)} and ${count} ${count === 1 ? "leftover" : "leftovers"}` : basename(item.path);
+    const total = gone.reduce((sum, g) => sum + g.item.size, 0);
+    if (!this.pretend) await this.journal.record(forGood ? "deleted" : "moved", title, moved);
+
     if (this.options.dryRun && !this.options.demo) {
       const verb = forGood ? "delete" : "move to Trash";
-      this.set({ removing: null, note: `Dry run: would ${verb} ${basename(item.path)} (${size(item.size)}).` });
+      this.set({ removing: null, note: `Dry run: would ${verb} ${title} (${size(total)}).` });
       return;
     }
 
-    // Anything measured above or inside it is out of date now.
-    forgetSizes(item.path);
+    let { scan, stack, children, freed } = this.state;
+    let sizes = { ...scan.sizes };
+    const items = { ...scan.items };
+    let measured = scan.measured;
     const culprits = { ...this.state.culprits };
-    for (const path of Object.keys(culprits)) {
-      if (path === item.path || item.path.startsWith(path + "/")) delete culprits[path];
+    for (const g of gone) {
+      const path = g.item.path;
+      const bytes = g.item.size;
+      // Anything measured above or inside it is out of date now.
+      forgetSizes(path);
+      for (const key of Object.keys(culprits)) if (key === path || path.startsWith(key + "/")) delete culprits[key];
+
+      // Take it out of every list that holds it, and shrink the folders above it.
+      const drop = (list: Item[]) => list.filter((i) => i.path !== path);
+      const shrink = (list: Item[]) => list.map((i) => (path.startsWith(i.path + "/") ? { ...i, size: Math.max(0, i.size - bytes) } : i));
+      const before = sizes[g.category];
+      items[g.category] = shrink(drop(items[g.category]));
+      sizes[g.category] = Math.max(0, before - bytes);
+      stack = stack.map((level) => (path.startsWith(level.path + "/") ? { ...level, size: Math.max(0, level.size - bytes) } : level));
+      if (stack.length > 0) children = shrink(drop(children));
+
+      const taken = before - sizes[g.category];
+      if (forGood && g.item === item) {
+        measured -= taken;
+        freed += bytes;
+      } else {
+        // Still on disk, only in the Trash now.
+        sizes.trash += bytes;
+        measured += bytes - taken;
+        const shown = g.trashed ?? trashPathFor(path, layout);
+        items.trash = [{ path: shown, size: bytes, dir: g.item.dir }, ...items.trash].sort((a, b) => b.size - a.size);
+      }
     }
     this.state = { ...this.state, culprits };
 
-    // Take the item out of every list that holds it, and shrink the folders above it.
-    const { scan, stack, children } = this.state;
-    const drop = (list: Item[]) => list.filter((i) => i.path !== item.path);
-    const sizes = { ...scan.sizes, [category]: Math.max(0, scan.sizes[category] - item.size) };
-    const items = { ...scan.items, [category]: drop(scan.items[category]) };
-    const shrink = (list: Item[]) =>
-      list.map((i) => (item.path.startsWith(i.path + "/") ? { ...i, size: Math.max(0, i.size - item.size) } : i));
-    items[category] = shrink(items[category]);
-    const nextStack = stack.map((level) => ({ ...level, size: Math.max(0, level.size - item.size) }));
-
     let space = scan;
-    let measured = scan.measured;
-    let freed = this.state.freed;
-    if (forGood) {
-      measured -= scan.sizes[category] - sizes[category];
-      freed += item.size;
-    } else {
-      // Still on disk, only in the Trash now.
-      sizes.trash += item.size;
-      measured += item.size - (scan.sizes[category] - sizes[category]);
-      items.trash = [{ path: trashed, size: item.size, dir: item.dir }, ...items.trash].sort((a, b) => b.size - a.size);
-    }
     if (this.options.demo && forGood) {
       const taken = Math.min(item.size, scan.used);
       space = { ...scan, used: scan.used - taken, available: scan.available + taken };
     } else if (!this.pretend) {
       const after = await diskSpace(layout.drive);
       if (after.total > 0) space = { ...scan, ...after };
-      sizes.system += unmeasuredBytes({ ...space, measured }) - unmeasuredBytes(scan);
+      sizes = { ...sizes, system: sizes.system + unmeasuredBytes({ ...space, measured }) - unmeasuredBytes(scan) };
     }
 
-    const list = stack.length === 0 ? items[category] : drop(children);
+    const list = stack.length === 0 ? items[category] : children;
     const verb = forGood ? "Deleted" : "Moved to Trash:";
     const prefix = this.pretend ? "Dry run, nothing changed. Would have " + (forGood ? "deleted" : "moved to Trash") : verb;
+    const after = forGood || this.pretend ? "" : " Press u to put it back.";
+    const held = skipped > 0 ? ` ${skipped} ${skipped === 1 ? "leftover was" : "leftovers were"} in use and left alone.` : "";
     this.set({
       scan: { ...space, sizes, items, measured },
-      stack: nextStack,
-      children: stack.length === 0 ? children : list,
+      stack,
+      children,
       row: Math.min(this.state.row, Math.max(0, Math.min(list.length, MAX_ROWS) - 1)),
       removing: null,
       freed,
-      note: `${prefix} ${basename(item.path)} (${size(item.size)}).${forGood || this.pretend ? "" : " Empty the Trash to get the space back."}`,
+      note: `${prefix} ${title} (${size(total)}).${held}${after}`,
     });
   }
 
@@ -667,10 +783,10 @@ export class Store {
     this.arm({ kind: "category", id });
   }
 
-  private arm(confirm: NonNullable<AppState["confirm"]>) {
+  private arm(confirm: NonNullable<AppState["confirm"]>, ms = 4000) {
     this.clearConfirm();
     this.set({ confirm });
-    this.confirmTimer = setTimeout(() => this.set({ confirm: null }), 4000);
+    this.confirmTimer = setTimeout(() => this.set({ confirm: null }), ms);
   }
 
   private clearConfirm() {
@@ -715,6 +831,10 @@ export class Store {
     } else {
       const result = await clean(id, items, layout, { dryRun: this.options.dryRun, onProgress });
       skipped = result.skipped.length;
+      if (!dryRun) {
+        const done = items.filter((i) => !result.skipped.includes(i.path));
+        await this.journal.record("deleted", `${CATEGORY[id].name} cleared`, done.map((i) => ({ from: i.path, to: null, size: i.size })));
+      }
     }
 
     // Replace the running estimate with what is actually on disk now.
@@ -746,4 +866,17 @@ export class Store {
     this.listHandle?.cancel();
     if (this.confirmTimer) clearTimeout(this.confirmTimer);
   }
+}
+
+/** Made-up leftovers for a demo app, so the review has something to show. */
+function demoLeftovers(app: string): Item[] {
+  const name = basename(app, ".app");
+  const id = `com.example.${name.toLowerCase().replace(/[^a-z0-9]+/g, "")}`;
+  const lib = (...parts: string[]) => join("/Users/demo/Library", ...parts);
+  return [
+    { path: lib("Application Support", name), size: 412e6, dir: true },
+    { path: lib("Caches", id), size: 96e6, dir: true },
+    { path: lib("Saved Application State", `${id}.savedState`), size: 2.1e6, dir: true },
+    { path: lib("Preferences", `${id}.plist`), size: 24e3, dir: false },
+  ];
 }
