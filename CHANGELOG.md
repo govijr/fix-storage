@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-16
 
 ### Added
 
@@ -15,8 +15,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - Better "unused" for Mac apps. A running app is never labelled unused and cannot be removed until you quit it. An app that has written to its own Library files more recently than Spotlight says it was opened (common for apps that start at login) is dated by that. An app never opened says so, with when it was installed.
-
-## [0.2.0] - 2026-12-12
+- Reduced Galaxy rendering traffic and stopped redraws when the view is idle, improving responsiveness.
 
 ### Added
 
