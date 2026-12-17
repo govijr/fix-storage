@@ -1,8 +1,9 @@
-import { execFile, type ChildProcess } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promises as fsp } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { du, type Item } from "./scan";
+import type { DuProcess } from "./windu-server";
 
 /**
  * Mac apps: what each one is (its bundle identifier), whether it is running,
@@ -188,7 +189,7 @@ export async function leftoverPaths(appPath: string, home: string = homedir(), o
 
 /** The app's leftovers with their sizes, largest first. */
 export async function findLeftovers(appPath: string, home: string = homedir()): Promise<Item[]> {
-  const children = new Set<ChildProcess>();
+  const children = new Set<DuProcess>();
   const items = await Promise.all(
     (await leftoverPaths(appPath, home)).map(async (path): Promise<Item | null> => {
       try {

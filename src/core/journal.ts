@@ -2,8 +2,9 @@ import { execFile } from "node:child_process";
 import { promises as fsp } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { IS_MAC } from "./platform";
+import { byOs, IS_LINUX, IS_MAC, IS_WINDOWS, TRASH } from "./platform";
 import { forgetTrashInfo } from "./trash";
+import { forgetRecord } from "./windows";
 
 /**
  * What fix-storage has done, kept between runs:
@@ -40,16 +41,22 @@ export interface Paths {
   log: string;
 }
 
-/** Where the receipts and the log live: macOS's Application Support and Logs, or $XDG_STATE_HOME. */
+/** Where the receipts and the log live: macOS's Application Support and Logs, $XDG_STATE_HOME, or %LOCALAPPDATA%. */
 export function journalPaths(home: string = homedir(), env: NodeJS.ProcessEnv = process.env): Paths {
-  if (IS_MAC) {
-    return {
+  return byOs({
+    mac: () => ({
       receipts: join(home, "Library", "Application Support", "fix-storage", "receipts.jsonl"),
       log: join(home, "Library", "Logs", "fix-storage", "activity.log"),
-    };
-  }
-  const state = env.XDG_STATE_HOME && env.XDG_STATE_HOME.startsWith("/") ? env.XDG_STATE_HOME : join(home, ".local", "state");
-  return { receipts: join(state, "fix-storage", "receipts.jsonl"), log: join(state, "fix-storage", "activity.log") };
+    }),
+    linux: () => {
+      const state = env.XDG_STATE_HOME && env.XDG_STATE_HOME.startsWith("/") ? env.XDG_STATE_HOME : join(home, ".local", "state");
+      return { receipts: join(state, "fix-storage", "receipts.jsonl"), log: join(state, "fix-storage", "activity.log") };
+    },
+    windows: () => {
+      const local = env.LOCALAPPDATA || join(home, "AppData", "Local");
+      return { receipts: join(local, "fix-storage", "receipts.jsonl"), log: join(local, "fix-storage", "activity.log") };
+    },
+  })();
 }
 
 /** Receipts older than this are dropped: whatever they point at has long left the Trash. */
@@ -144,7 +151,7 @@ export class Journal {
       else result.failed.push({ item, reason: outcome });
     }
     for (const item of result.restored) await this.log("restored", item.to ?? "", item.from, String(item.size));
-    for (const item of result.missing) await this.log("not restored", item.from, "no longer in the trash");
+    for (const item of result.missing) await this.log("not restored", item.from, `no longer in the ${TRASH.toLowerCase()}`);
     for (const { item, reason } of result.failed) await this.log("not restored", item.from, reason);
     // Keep the receipt only for pieces that could still come back later.
     const left = result.failed.map((f) => f.item);
@@ -201,7 +208,8 @@ export async function restore(item: Moved): Promise<string> {
     if (code === "ENOENT") return "gone";
     return (error as Error).message;
   }
-  if (!IS_MAC) await forgetTrashInfo(item.to);
+  if (IS_LINUX) await forgetTrashInfo(item.to);
+  if (IS_WINDOWS) await forgetRecord(item.to);
   return "ok";
 }
 
