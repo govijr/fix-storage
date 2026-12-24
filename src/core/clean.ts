@@ -1,7 +1,7 @@
 import { promises as fsp } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { CategoryId } from "./categories";
-import type { Layout } from "./layout";
+import { managedCache, type Layout } from "./layout";
 import { IS_MAC } from "./platform";
 import type { Item } from "./scan";
 import { forgetTrashInfo } from "./trash";
@@ -49,7 +49,7 @@ export async function plan(category: Clearable, known: Item[], layout: Layout): 
     }
     for (const name of names) {
       const path = join(root.path, name);
-      if (rootPaths.has(path) || layout.skip(path)) continue;
+      if (rootPaths.has(path) || layout.skip(path) || managedCache(path, layout)) continue;
       let bytes = sizes.get(path);
       if (bytes === undefined) {
         try {
@@ -66,6 +66,7 @@ export async function plan(category: Clearable, known: Item[], layout: Layout): 
 
 /** True only for a path strictly inside one of the category's own folders. */
 function inside(category: Clearable, path: string, layout: Layout): boolean {
+  if (managedCache(path, layout)) return false;
   const target = resolve(path);
   return layout.roots.some((root) => root.category === category && target.startsWith(resolve(root.path) + sep));
 }

@@ -106,6 +106,7 @@ function idle(usage: Usage | undefined, now: number): number | null {
 
 /** What a piece of System data is, and the command that shrinks it when there is one. */
 const SYSTEM_REASONS: Array<[RegExp, string]> = [
+  [/\/\.cache\/(yay|paru)(\/|$)/, "aur builds · check for local changes before cleaning with your helper"],
   [/^\/var\/cache\/pacman(\/|$)/, "pacman's package downloads · sudo paccache -rk1 keeps one version"],
   [/^\/var\/cache\/apt(\/|$)/, "apt's package downloads · sudo apt clean"],
   [/^\/var\/cache\/(dnf|libdnf5|yum)(\/|$)/, "dnf's package downloads · sudo dnf clean all"],

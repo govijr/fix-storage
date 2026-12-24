@@ -101,6 +101,8 @@ export interface Root {
   category: CategoryId;
   /** Category for the dot-folders directly inside this root, when it differs. */
   hidden?: CategoryId;
+  /** Immediate children managed by another tool, counted under System data. */
+  managedChildren?: string[];
 }
 
 /**
