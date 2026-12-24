@@ -119,6 +119,8 @@ The headline and meter use the filesystem's usage figures. Category sizes are es
 
 On Linux, fix-storage reads the mount table and treats each filesystem as one drive, however many times it is mounted. A bind-mounted `/home` or a set of btrfs subvolumes is measured once, and a drive mounted inside a folder of another (say `~/games`) counts only on its own drive. The drive holding your home folder opens first; `v` cycles through the rest.
 
+On Arch Linux and derivatives such as Omarchy, Yay and Paru can store edited PKGBUILDs and source checkouts in `~/.cache/yay` and `~/.cache/paru`. fix-storage shows these folders under **System data** and leaves them alone when clearing caches. This also works with a custom `XDG_CACHE_HOME`. Review local changes before cleaning them with your AUR helper.
+
 | Drive | What you see | Can it remove things? |
 | --- | --- | --- |
 | Your home and system drives | The usual categories, mapped to Linux: Flatpak, Snap, `/opt`, `~/.local/share` and `~/.config` under Apps; your XDG folders under Photos, Videos, Music and Documents; `~/.cache` under Caches; the freedesktop.org trash. System data lists `/usr`, package caches, the journal, crash dumps and swap, each labelled with the command that shrinks it, like `sudo paccache -rk1` or `sudo journalctl --vacuum-size=500M`. | Yes, the same rules as on macOS. |

@@ -3,7 +3,7 @@ import { promises as fsp } from "node:fs";
 import { basename, join } from "node:path";
 import { CATEGORIES, type CategoryId, type Root } from "./categories";
 import type { Drive } from "./drives";
-import type { Layout } from "./layout";
+import { managedCache, type Layout } from "./layout";
 import { IS_MAC } from "./platform";
 
 export interface Item {
@@ -214,7 +214,8 @@ export function startScan(layout: Layout, onUpdate: (snapshot: ScanSnapshot) => 
       for (const entry of entries) {
         const child = join(path, entry.name);
         if (rootPaths.has(child) || layout.skip(child)) continue;
-        const kind = hidden !== undefined && entry.name.startsWith(".") ? hidden : category;
+        let kind = hidden !== undefined && entry.name.startsWith(".") ? hidden : category;
+        if (kind === "caches" && managedCache(child, layout)) kind = "system";
         if (entry.isDirectory()) {
           if (holdsRoot(child)) await expand(child, kind);
           else units.push({ path: child, category: kind });
@@ -277,7 +278,16 @@ export async function measure(category: CategoryId, layout: Layout): Promise<num
   let total = 0;
   for (const root of layout.roots) {
     if (root.category !== category) continue;
-    total += (await du(root.path, children)).bytes;
+    if (root.managedChildren) {
+      // Only leftovers need measuring after a clear. Never add AUR builds back to Caches.
+      const names = await fsp.readdir(root.path).catch(() => []);
+      for (const name of names) {
+        const child = join(root.path, name);
+        if (!layout.skip(child) && !managedCache(child, layout)) total += (await du(child, children)).bytes;
+      }
+    } else {
+      total += (await du(root.path, children)).bytes;
+    }
   }
   return total;
 }

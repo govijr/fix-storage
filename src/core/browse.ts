@@ -4,7 +4,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { CategoryId } from "./categories";
 import { isWhole, type Usage } from "./classify";
-import { homeTrash, type Layout } from "./layout";
+import { homeTrash, managedCache, type Layout } from "./layout";
 import { IS_MAC, OS_NAME } from "./platform";
 import { installedApps, isRunning, lastActivity, type Bundle } from "./apps";
 import { du, type Item } from "./scan";
@@ -433,6 +433,7 @@ export function cannotRemove(path: string, layout: Layout): string | null {
   if (layout.lookOnly) return capitalize(layout.lookOnly) + ".";
   // Judge a second view of a folder (a bind mount) by the folder it shows.
   const target = layout.canonical(resolve(path));
+  if (managedCache(path, layout)) return "An AUR helper manages this folder. Review local changes before cleaning it.";
   if (protectedPaths(layout).has(target)) return `${OS_NAME} or your account needs this folder.`;
   if (IS_MAC) {
     if (target.startsWith("/System/") || target.startsWith("/private/")) return "macOS manages this.";

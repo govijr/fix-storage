@@ -1,6 +1,6 @@
 import { promises as fsp, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve, sep } from "node:path";
 import { roots as macRoots, type CategoryId, type Root } from "./categories";
 import { canonical, MAC_DRIVE, mountOf, readMounts, type Drive } from "./drives";
 import { IS_MAC } from "./platform";
@@ -19,6 +19,17 @@ export interface Layout {
   skip(path: string): boolean;
   /** The one path a file is known by when its drive is mounted more than once (/mnt/disk/home/you -> /home/you). */
   canonical(path: string): string;
+}
+
+/** Apply the same protection when browsing a child, clearing caches or following a bind mount. */
+export function managedCache(path: string, layout: Layout): boolean {
+  const target = layout.canonical(resolve(path));
+  return layout.roots.some((root) =>
+    root.managedChildren?.some((name) => {
+      const folder = layout.canonical(join(root.path, name));
+      return target === folder || target.startsWith(folder + sep);
+    }),
+  );
 }
 
 /** Why a drive of each kind is look only. */
@@ -126,7 +137,8 @@ function linuxRoots(home: string): Root[] {
     { path: home, category: "documents", hidden: "apps" },
     { path: d.music, category: "music" },
 
-    { path: d.cache, category: "caches" },
+    // AUR helpers keep editable PKGBUILDs and source checkouts here.
+    { path: d.cache, category: "caches", managedChildren: ["yay", "paru"] },
     { path: h(".npm"), category: "caches" },
     { path: h(".bun", "install", "cache"), category: "caches" },
     { path: h(".gradle", "caches"), category: "caches" },
