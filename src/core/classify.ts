@@ -97,6 +97,7 @@ function idleVerb(kind: Usage["kind"]): string {
 
 /** "not opened in 7 months", or "never opened · installed 2 years ago". */
 function idleText(usage: Usage, since: number): string {
+  if (!IS_MAC && usage.kind === "changed") return `changed ${ago(since)}`;
   return usage.kind === "installed" ? `never opened · installed ${ago(since)}` : `${idleVerb(usage.kind)} in ${age(since)}`;
 }
 
@@ -202,6 +203,8 @@ export function classify(item: Item, category: CategoryId, usage?: Usage, now: n
   // Nothing about the name says junk; fall back to how long it has sat there.
   if (usage?.kind === "running") return { verdict: "yours", reason: "running now · quit it before removing it" };
   if (since !== null && usage) {
+    // On Linux (especially noatime mounts), a file can be read daily without a newer timestamp.
+    if (!IS_MAC && usage.kind === "changed") return { verdict: "yours", reason: idleText(usage, since) };
     if (since > 365 * DAY) return { verdict: "unused", reason: idleText(usage, since) };
     if (since > 180 * DAY && (ext === ".app" || category === "movies" || path.includes("/Downloads/")))
       return { verdict: "unused", reason: idleText(usage, since) };

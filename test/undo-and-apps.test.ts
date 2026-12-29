@@ -171,3 +171,19 @@ test("labels: a login-item app is not called unused, a running one never is", ()
   });
   expect(classify(item, "apps", { at: now - 10 * DAY, kind: "installed" }, now).verdict).toBe("yours");
 });
+
+test.skipIf(process.platform !== "linux")("Linux: modification time alone cannot establish disuse", () => {
+  const now = Date.now();
+  const file = { path: "/home/user/manual.pdf", size: 100, dir: false };
+  const old = { at: now - 400 * DAY, kind: "changed" } as const;
+  expect(classify(file, "documents", old, now)).toEqual({ verdict: "yours", reason: "changed 1 year ago" });
+
+  const download = { ...file, path: "/home/user/Downloads/manual.pdf" };
+  const at = now - 200 * DAY;
+  expect(classify(download, "documents", { at, kind: "changed" }, now).verdict).toBe("yours");
+  expect(classify(download, "documents", { at, kind: "opened" }, now).verdict).toBe("unused");
+  expect(classify({ ...file, path: "/home/user/node_modules", dir: true }, "developer", old, now)).toEqual({
+    verdict: "junk",
+    reason: "rebuilds with npm install · changed 1 year ago",
+  });
+});
